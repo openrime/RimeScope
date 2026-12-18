@@ -1,9 +1,20 @@
 mod graphs;
+mod lab;
 mod player;
 mod wipe;
 use anyhow::{Context, Result};
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
+    if args.next_if(|a| a == "models").is_some() {
+        let a = std::path::PathBuf::from(args.next().context("models RUN_A RUN_B")?);
+        let b = std::path::PathBuf::from(args.next().context("missing second run")?);
+        anyhow::ensure!(args.next().is_none(), "unexpected argument");
+        let labels = rimescope_io::runner::compare_runs([&a, &b])?;
+        return rimescope_rerun::compare::models([a, b], labels);
+    }
+    if args.next_if(|a| a == "lab").is_some() {
+        return lab::show(args);
+    }
     if args.next_if(|a| a == "compare").is_some() {
         let research = args.next_if(|v| v == "--research").is_some();
         let wipe = args.next_if(|v| v == "--wipe").is_some();

@@ -5,6 +5,57 @@ fn main() -> Result<()> {
         args.next()
             .context("usage: rimescope-cli INPUT [MEDIA_ROOT]")?,
     );
+    if path == std::path::Path::new("evaluate") {
+        let a = rimescope_io::load(args.next().context("reference")?.as_ref())?;
+        let b = rimescope_io::load(args.next().context("candidate")?.as_ref())?;
+        anyhow::ensure!(a.clock == b.clock, "clock mismatch");
+        let report = rimescope_io::evaluation::trajectory(&a.poses, &b.poses)?;
+        println!("{report}");
+        if let Some(out) = args.next() {
+            std::io::Write::write_all(
+                &mut std::fs::File::create_new(out)?,
+                report.to_string().as_bytes(),
+            )?;
+        }
+        return Ok(());
+    }
+    if path == std::path::Path::new("run") {
+        let mut next = || {
+            args.next()
+                .map(std::path::PathBuf::from)
+                .context("run IMAGES NEW_DIR COLMAP [BRUSH STEPS RESOLUTION]")
+        };
+        let images = next()?;
+        let output = next()?;
+        let colmap = next()?;
+        let brush = args.next().map(std::path::PathBuf::from);
+        let (steps, resolution) = if brush.is_some() {
+            (
+                args.next().context("steps")?.to_string_lossy().parse()?,
+                args.next()
+                    .context("resolution")?
+                    .to_string_lossy()
+                    .parse()?,
+            )
+        } else {
+            (1, 512)
+        };
+        anyhow::ensure!(args.next().is_none(), "extra arguments");
+        let job = rimescope_io::runner::Job {
+            images,
+            output,
+            colmap,
+            brush,
+            steps,
+            resolution,
+            quality: "low".into(),
+        };
+        let out = job.run(&std::sync::atomic::AtomicBool::new(false), |s| {
+            println!("{s}")
+        })?;
+        println!("Ready {}", out.display());
+        return Ok(());
+    }
     if path == std::path::Path::new("score") {
         let a: Vec<_> = args.map(std::path::PathBuf::from).collect();
         anyhow::ensure!(a.len() == 8, "score ROOT A B X Y FIRST LAST NEW_JSON");

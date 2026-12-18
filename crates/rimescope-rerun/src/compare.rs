@@ -82,3 +82,21 @@ pub fn show(
     rec.flush_blocking()?;
     crate::window::show(storage.take(), source)
 }
+pub fn models(dirs: [std::path::PathBuf; 2], labels: [String; 2]) -> Result<()> {
+    let (rec, storage) =
+        rr::RecordingStreamBuilder::new("RimeScope · Independent camera views").memory()?;
+    let a = rr::blueprint::Spatial3DView::new(format!("A · {}", labels[0])).with_origin("/a");
+    let b = rr::blueprint::Spatial3DView::new(format!("B · {}", labels[1])).with_origin("/b");
+    Blueprint::new(Horizontal::new([a.into(), b.into()]))
+        .with_auto_views(false)
+        .send(&rec, Default::default())?;
+    for (path, dir) in ["a", "b"].into_iter().zip(&dirs) {
+        let bytes = std::fs::read(dir.join("model.ply"))?;
+        rec.log_static(
+            path,
+            &rr::GaussianSplats3D::from_ply_file_contents(&bytes, None)?,
+        )?;
+    }
+    rec.flush_blocking()?;
+    crate::window::show(storage.take(), &dirs[0])
+}
