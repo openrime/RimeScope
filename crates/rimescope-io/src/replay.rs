@@ -31,7 +31,21 @@ pub fn replay(root: &Path, s: &Scene) -> Result<Signals> {
             && s.clock == "panorama-pts-end-v1",
         "source or clock mismatch"
     );
+    let gps: Vec<rimescope_core::gps::Fix> = if j.get("gps_arrivals").is_some() {
+        serde_json::from_value(j["gps_arrivals"].take())?
+    } else {
+        vec![]
+    };
+    ensure!(
+        gps.len() <= s.frames.len()
+            && gps
+                .windows(2)
+                .all(|w| w[0].0 < w[1].0 && (w[0].4, w[0].5) != (w[1].4, w[1].5))
+            && gps.iter().all(|r| s.frames.iter().any(|f| f.index == r.0)),
+        "invalid GPS arrival frame sequence"
+    );
     let mut v = Signals {
+        gps,
         frames: vec![],
         current: serde_json::from_value(j["current_wxyz"].take())?,
         imu: serde_json::from_value(j["gyro_dps_accel_mps2"].take())?,

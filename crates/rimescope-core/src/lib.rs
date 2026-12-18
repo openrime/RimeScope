@@ -1,5 +1,6 @@
 //! Data shared between importers and renderers.
 pub mod geometry;
+pub mod gps;
 #[derive(Default)]
 pub struct Scene {
     pub erp: geometry::Panorama,

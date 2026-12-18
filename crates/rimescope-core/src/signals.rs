@@ -1,6 +1,7 @@
 //! Camera coordinates are expressed as normalized scalar-first quaternions.
 pub type Q = [f64; 4];
 pub struct Signals {
+    pub gps: Vec<crate::gps::Fix>,
     pub frames: Vec<(i64, Q, f64)>,
     pub current: Vec<(i64, Q)>,
     pub imu: Vec<(i64, [f64; 3], [f64; 3])>,

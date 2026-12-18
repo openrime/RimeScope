@@ -214,7 +214,7 @@ fn log(rec: &rr::RecordingStream, s: &Scene, v: Signals, keys: bool) -> Result<(
         None,
     )?;
     rec.log_static("model/gaussians", &splats)?;
-    let mut motion = motion::Playback::new(rec, s)?;
+    let mut motion = motion::Playback::new(rec, s, &v.gps)?;
     let mut shown = 0;
     for (f, images) in s.frames.iter().zip(v.images) {
         let center = s.erp.centers.get(&f.index);

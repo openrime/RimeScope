@@ -47,9 +47,14 @@ pub(super) struct Playback {
     axes: Axes,
     oblique: Axes,
     past: Vec<V>,
+    gps: Vec<(i64, V)>,
 }
 impl Playback {
-    pub(super) fn new(rec: &rr::RecordingStream, s: &Scene) -> Result<Self> {
+    pub(super) fn new(
+        rec: &rr::RecordingStream,
+        s: &Scene,
+        fixes: &[rimescope_core::gps::Fix],
+    ) -> Result<Self> {
         let mut keys = vec![];
         for f in &s.frames {
             if let Some(mid) = s.erp.centers.get(&f.index) {
@@ -73,12 +78,63 @@ impl Playback {
         let start = keys.first().context("empty route")?.front;
         let end = keys.last().context("empty route")?.front;
         let focus = add(start, add(end, start, -1.), 0.5);
-        let radius = keys
+        let mut radius = keys
             .iter()
             .map(|p| norm(add(p.front, focus, -1.)))
             .fold(3., f32::max);
         let axes = s.erp.axes.map(|v| v.map(|x| x as f32));
         let [right, down, forward] = axes;
+        let rows = fixes
+            .iter()
+            .filter_map(|&fix| {
+                let us = s.frames.iter().find(|f| f.index == fix.0)?.timing?[0];
+                Some((us, fix, sample(&keys, us)?.mid.map(f64::from)))
+            })
+            .collect::<Vec<_>>();
+        let mut gps = vec![];
+        if let Some(fit) = rimescope_core::gps::register(&rows, s.erp.axes) {
+            println!(
+                "GPS estimated arrivals={} yaw={:.2} deg GPS={:.2} m SLAM={:.2} units RMS={:.2} (no scale fit)",
+                fit.points.len(),
+                fit.yaw,
+                fit.gps_m,
+                fit.slam_units,
+                fit.rms
+            );
+            gps = fit.points;
+            for &(_, pt) in &gps {
+                radius = radius.max(norm(add(pt, focus, -1.)));
+            }
+            let color = rr::Color::from_rgb(180, 65, 210);
+            let lines = gps
+                .windows(2)
+                .filter(|p| p[1].0 - p[0].0 <= 1500000)
+                .map(|p| [p[0].1, p[1].1]);
+            rec.log_static(
+                "slam/gps/track",
+                &rr::LineStrips3D::new(lines)
+                    .with_colors([color])
+                    .with_radii([rr::Radius::new_ui_points(1.5)]),
+            )?;
+            rec.log_static(
+                "slam/gps/fixes",
+                &rr::Points3D::new(gps.iter().map(|p| p.1))
+                    .with_colors([color])
+                    .with_radii([rr::Radius::new_ui_points(3.)]),
+            )?;
+            rec.log_static(
+                "slam/gps/label",
+                &rr::Points3D::new([gps[0].1])
+                    .with_colors([color])
+                    .with_labels(["GPS ~1 Hz"])
+                    .with_show_labels(true),
+            )?;
+        } else {
+            println!(
+                "GPS unavailable or insufficient motion ({} arrivals)",
+                rows.len()
+            )
+        }
         let top = [forward, right, down];
         let oblique = [
             forward,
@@ -104,9 +160,13 @@ impl Playback {
         )?;
         rec.log_static(
             "slam/path",
-            &rr::LineStrips3D::new([keys.iter().map(|k| k.front).collect::<Vec<_>>()])
-                .with_radii([rr::Radius::new_ui_points(2.)])
-                .with_colors([rr::Color::from_rgb(84, 108, 148)]),
+            &rr::LineStrips3D::new(
+                keys.windows(2)
+                    .filter(|w| w[1].us.abs_diff(w[0].us) <= 200000)
+                    .map(|w| [w[0].front, w[1].front]),
+            )
+            .with_radii([rr::Radius::new_ui_points(2.)])
+            .with_colors([rr::Color::from_rgb(84, 108, 148)]),
         )?;
         rec.log_static(
             "slam/ends",
@@ -124,9 +184,27 @@ impl Playback {
             keys,
             oblique,
             past: vec![],
+            gps,
         })
     }
     pub(super) fn frame(&mut self, rec: &rr::RecordingStream, us: i64) -> Result<()> {
+        if !self.gps.is_empty() {
+            if let Some((_, pt)) = self
+                .gps
+                .iter()
+                .rev()
+                .find(|(t, _)| *t <= us && us.abs_diff(*t) <= 1500000)
+            {
+                rec.log(
+                    "slam/gps/last",
+                    &rr::Points3D::new([*pt])
+                        .with_colors([rr::Color::from_rgb(213, 22, 139)])
+                        .with_radii([rr::Radius::new_ui_points(6.)]),
+                )?;
+            } else {
+                rec.log("slam/gps/last", &rr::Clear::flat())?;
+            }
+        }
         let Some(p) = sample(&self.keys, us) else {
             for path in ["slam/eyes", "slam/heading", "model/camera", "slam/follow"] {
                 rec.log(path, &rr::Clear::flat())?;
