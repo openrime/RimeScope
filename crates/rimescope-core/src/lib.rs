@@ -1,8 +1,17 @@
 //! Data shared between importers and renderers.
 pub mod geometry;
 pub mod gps;
+pub struct IndexedCamera {
+    pub id: u32,
+    pub name: String,
+    pub model: String,
+    pub center: [f32; 3],
+    pub axes: [[f32; 3]; 3],
+}
 #[derive(Default)]
 pub struct Scene {
+    pub cameras: Vec<IndexedCamera>,
+    pub colors: Vec<[u8; 3]>,
     pub erp: geometry::Panorama,
     pub video_ns: Vec<i64>,
     pub preview: Vec<Vec<u8>>,

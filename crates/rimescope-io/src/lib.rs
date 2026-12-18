@@ -1,3 +1,4 @@
+mod colmap;
 pub mod media;
 pub mod timing;
 use anyhow::{Context, Result, ensure};
@@ -90,6 +91,9 @@ fn points(file: &Path) -> Result<Vec<[f32; 3]>> {
 }
 
 pub fn load(path: &Path) -> Result<Scene> {
+    if path.join("images.txt").is_file() && !path.join("manifest.json").exists() {
+        return colmap::load(path);
+    }
     let mut scene = Scene::default();
     if path.is_file() {
         match path.extension().and_then(|s| s.to_str()) {

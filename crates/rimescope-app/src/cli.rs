@@ -75,8 +75,9 @@ fn main() -> Result<()> {
         rimescope_io::timing::audit(&s, &video)?;
     }
     println!(
-        "clock={} frames={} candidates={} poses={} landmarks={} model_bytes={}",
+        "clock={} images={} frames={} candidates={} poses={} landmarks={} model_bytes={}",
         s.clock,
+        s.cameras.len(),
         s.frames.len(),
         s.frames.iter().map(|f| f.views.len()).sum::<usize>(),
         s.poses.len(),

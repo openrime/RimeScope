@@ -7,6 +7,49 @@ fn log(rec: &rr::RecordingStream, scene: &Scene) -> Result<()> {
         let splats = rr::GaussianSplats3D::from_ply_file_contents(bytes, None)?;
         rec.log_static("world/model", &splats)?;
     }
+    if !scene.cameras.is_empty() {
+        if !scene.landmarks.is_empty() {
+            rec.log_static(
+                "world/points",
+                &rr::Points3D::new(scene.landmarks.iter().copied())
+                    .with_colors(
+                        scene
+                            .colors
+                            .iter()
+                            .map(|&[r, g, b]| rr::Color::from_rgb(r, g, b)),
+                    )
+                    .with_radii([rr::Radius::new_ui_points(2.)]),
+            )?;
+        }
+        rec.log_static(
+            "world/centers",
+            &rr::Points3D::new(scene.cameras.iter().map(|c| c.center))
+                .with_colors([rr::Color::from_rgb(60, 162, 188)]),
+        )?;
+        for c in &scene.cameras {
+            rec.set_time_sequence("image_id", i64::from(c.id));
+            rec.log(
+                "world/current",
+                &rr::Transform3D::from_translation_mat3x3(c.center, c.axes),
+            )?;
+            rec.log(
+                "world/current/axis",
+                &rr::Arrows3D::from_vectors([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]])
+                    .with_colors([
+                        rr::Color::from_rgb(248, 87, 60),
+                        rr::Color::from_rgb(40, 184, 116),
+                        rr::Color::from_rgb(50, 116, 225),
+                    ]),
+            )?;
+            rec.log(
+                "world/current/label",
+                &rr::Points3D::new([[0., 0., 0.]])
+                    .with_labels([format!("{} · {} · {}", c.id, c.name, c.model)])
+                    .with_show_labels(true),
+            )?;
+        }
+        return Ok(());
+    }
     if !scene.landmarks.is_empty() {
         rec.log_static(
             "world/landmarks",
