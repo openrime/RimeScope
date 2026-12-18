@@ -1,4 +1,6 @@
 //! COLMAP sparse text export. IDs are not timestamps or contiguous indices.
+#[path = "colmap_binary.rs"]
+mod binary;
 use anyhow::{Context, Result, ensure};
 use rimescope_core::{IndexedCamera, Scene};
 use std::{
@@ -30,10 +32,21 @@ fn camera(row: &str, models: &HashMap<u32, String>) -> Result<IndexedCamera> {
     for v in &mut values {
         *v = number(fields.next().context("image transform")?)?;
     }
-    let [w, x, y, z, tx, ty, tz] = values;
+
     let camera = fields.next().context("camera id")?.parse::<u32>()?;
-    let model = models.get(&camera).context("unknown camera")?.clone();
+
     let name = fields.collect::<Vec<_>>().join(" ");
+    pose(id, values, camera, name, models)
+}
+fn pose(
+    id: u32,
+    values: [f64; 7],
+    camera: u32,
+    name: String,
+    models: &HashMap<u32, String>,
+) -> Result<IndexedCamera> {
+    let [w, x, y, z, tx, ty, tz] = values;
+    let model = models.get(&camera).context("unknown camera")?.clone();
     ensure!(!name.is_empty(), "image name missing");
     let n = w * w + x * x + y * y + z * z;
     ensure!((n - 1.).abs() < 0.001, "non-unit rotation");
@@ -71,6 +84,9 @@ fn camera(row: &str, models: &HashMap<u32, String>) -> Result<IndexedCamera> {
     })
 }
 pub fn load(path: &Path) -> Result<Scene> {
+    if path.join("images.bin").is_file() {
+        return binary::load(path);
+    }
     let mut models = HashMap::new();
     for line in lines(&path.join("cameras.txt"))? {
         let row = line?;

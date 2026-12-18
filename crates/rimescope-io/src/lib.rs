@@ -92,7 +92,9 @@ fn points(file: &Path) -> Result<Vec<[f32; 3]>> {
 }
 
 pub fn load(path: &Path) -> Result<Scene> {
-    if path.join("images.txt").is_file() && !path.join("manifest.json").exists() {
+    if (path.join("images.txt").is_file() || path.join("images.bin").is_file())
+        && !path.join("manifest.json").exists()
+    {
         return colmap::load(path);
     }
     let mut scene = Scene::default();
