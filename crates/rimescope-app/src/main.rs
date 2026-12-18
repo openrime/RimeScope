@@ -35,7 +35,7 @@ fn main() -> Result<()> {
         };
         let (scenes, models) = rimescope_io::compare::pair([&a, &b], &root, crop, research)?;
         if wipe {
-            return wipe::show(scenes, models, crop);
+            return wipe::show(scenes, models, crop, rimescope_io::compare::identity(&a)?.0);
         }
         return rimescope_rerun::compare::show(&a, scenes, crop, models);
     }

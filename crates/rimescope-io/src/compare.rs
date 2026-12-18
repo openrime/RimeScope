@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use rimescope_core::Scene;
 use std::path::Path;
 
-fn identity(path: &Path) -> Result<(String, String)> {
+pub fn identity(path: &Path) -> Result<(String, String)> {
     let meta: serde_json::Value =
         serde_json::from_slice(&std::fs::read(path.join("manifest.json"))?)?;
     let hash = |key: &str| -> Result<String> {

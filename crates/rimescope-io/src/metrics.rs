@@ -22,19 +22,29 @@ fn edge(y: &[f64], x: usize) -> (f64, f64, f64) {
         .map_or(0., |p| p.0.abs());
     (v, i as f64, second / v.abs().max(1.))
 }
-pub fn stats(rgb: &[u8]) -> Value {
+fn stats(rgb: &[u8]) -> Value {
     let y: Vec<_> = rgb
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|p| 0.299 * p[0] as f64 + 0.587 * p[1] as f64 + 0.114 * p[2] as f64)
         .collect();
     let l = edge(&y, 230);
     let r = edge(&y, 242);
     let valid = l.0.abs().min(r.0.abs()) >= 12. && l.0 * r.0 > 0. && (l.1 - r.1).abs() < 48.;
+    // Extrapolate both sides to the seam to avoid scoring a straight slope as a break.
+    let outer_l = edge(&y, 218);
+    let outer_r = edge(&y, 254);
+    let continuous = |a: (f64, f64, f64), b: (f64, f64, f64)| {
+        a.0 * b.0 > 0. && b.0.abs() >= 12. && (a.1 - b.1).abs() <= 12.
+    };
+    let corrected = (valid && continuous(l, outer_l) && continuous(r, outer_r))
+        .then_some((r.1 - l.1) - 0.5 * ((l.1 - outer_l.1) + (outer_r.1 - r.1)));
     let mut sum = 0.;
-    for row in y.chunks_exact(480) {
+    for row in y.as_chunks::<480>().0 {
         sum += row.windows(2).map(|p| (p[0] - p[1]).abs()).sum::<f64>();
     }
-    json!({"edge_step_px":valid.then_some(r.1-l.1),"secondary_edge_ratio":valid.then_some((l.2+r.2)/2.),"luma":y.iter().sum::<f64>()/y.len() as f64,"horizontal_detail":sum/(479.*240.)})
+    json!({"edge_step_px":corrected,"raw_strip_delta_px":valid.then_some(r.1-l.1),"secondary_edge_ratio":valid.then_some((l.2+r.2)/2.),"luma":y.iter().sum::<f64>()/y.len() as f64,"horizontal_detail":sum/(479.*240.)})
 }
 pub fn report(
     [a, b]: &[Scene; 2],
@@ -43,6 +53,12 @@ pub fn report(
     first: i64,
     last: i64,
 ) -> Result<Value> {
+    ensure!(
+        a.preview.len() == a.frames.len()
+            && b.preview.len() == a.frames.len()
+            && b.frames.len() == a.frames.len(),
+        "unpaired previews"
+    );
     let mut rows = vec![];
     let mut prev = None;
     for (i, f) in a
@@ -53,6 +69,10 @@ pub fn report(
     {
         let x = &a.preview[i];
         let y = &b.preview[i];
+        ensure!(
+            x.len() == 480 * 240 * 3 && y.len() == x.len(),
+            "ROI dimensions"
+        );
         let delta = x
             .iter()
             .zip(y)
@@ -110,4 +130,10 @@ fn edge_shift_and_flat_region() {
         }
     }
     assert_eq!(stats(&p)["edge_step_px"], 5.);
+    for j in 0..240 {
+        for i in 0..480 {
+            p[(j * 480 + i) * 3..(j * 480 + i) * 3 + 3].fill(if j >= 60 + i / 4 { 255 } else { 0 });
+        }
+    }
+    assert_eq!(stats(&p)["edge_step_px"], 0.);
 }
