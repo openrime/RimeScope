@@ -55,16 +55,22 @@ fn layout() -> (Blueprint, Cameras) {
     ]);
     let pose = Horizontal::new([
         Tabs::new([
+            plot("Roll · deg", "/paired/roll"),
             plot("CurQ · deg", "/current"),
             plot("CurQ · Quaternion", "/cur_q"),
         ])
         .into(),
         Tabs::new([
+            plot("Pitch · deg", "/paired/pitch"),
             plot("TarQ · deg", "/target"),
             plot("TarQ · Quaternion", "/tar_q"),
         ])
         .into(),
-        plot("Correction (deg)", "/delta"),
+        Tabs::new([
+            plot("Yaw · deg", "/paired/yaw"),
+            plot("Correction (deg)", "/delta"),
+        ])
+        .into(),
     ]);
     (
         Blueprint::new(
@@ -91,6 +97,8 @@ fn column(
     v: impl Iterator<Item = f64>,
 ) -> Result<()> {
     let color = match path.rsplit('/').next() {
+        Some("CurQ") => rr::Color::from_rgb(69, 198, 252),
+        Some("TarQ") => rr::Color::from_rgb(255, 171, 57),
         Some("X" | "roll") => rr::Color::from_rgb(210, 79, 62),
         Some("Y" | "pitch") => rr::Color::from_rgb(24, 157, 114),
         Some("Z" | "yaw") => rr::Color::from_rgb(58, 118, 222),
@@ -104,6 +112,25 @@ fn column(
         rr::Scalars::new(v).columns_of_unit_batches()?,
     )?;
     Ok(())
+}
+fn paired_branch(current: &[[f64; 3]], target: &[[f64; 3]]) -> [f64; 3] {
+    match (current.first(), target.first()) {
+        (Some(a), Some(b)) => std::array::from_fn(|i| {
+            if i == 1 {
+                0.
+            } else {
+                360. * ((a[i] - b[i]) / 360.).round()
+            }
+        }),
+        _ => [0.; 3],
+    }
+}
+#[test]
+fn preserve_pose_difference() {
+    assert_eq!(
+        paired_branch(&[[95., -24., -179.]], &[[90., 0., 176.]]),
+        [0., 0., -360.]
+    );
 }
 fn unwrap_angles(a: &mut [[f64; 3]]) {
     for i in 1..a.len() {
@@ -167,7 +194,21 @@ fn log(rec: &rr::RecordingStream, s: &Scene, v: Signals, keys: bool) -> Result<(
             .map(|f| time(f.timing.context("no key")?[4], first[4]))
             .collect::<Result<_>>()?,
     );
+    // Align the branch cut once. Do not remove a physical pose difference.
+    let branch = paired_branch(&current, &target);
     for (k, name) in ["roll", "pitch", "yaw"].iter().enumerate() {
+        column(
+            rec,
+            &format!("paired/{name}/CurQ"),
+            &cur,
+            current.iter().map(|r| r[k]),
+        )?;
+        column(
+            rec,
+            &format!("paired/{name}/TarQ"),
+            &frames,
+            target.iter().map(|r| r[k] + branch[k]),
+        )?;
         column(
             rec,
             &format!("current/{name}"),

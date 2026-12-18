@@ -32,13 +32,13 @@ Select the **video** timeline for elapsed-time playback. The **timing** plots sh
 
 Use FFmpeg and ffprobe 5.1+ on PATH. Open a trusted local file with `rimescope video FILE` for indexed playback of the first one or two video streams. Each stream has a persistent decoder and a bounded preview queue. Seeking restarts decoding at the requested time. Two streams are expected to be synchronized to within 5 ms. A preview is 512 square with aspect-preserving padding. No audio is played. Opening large files may take time to index metadata.
 
-Use Play, Pause, Next frame or Seek. Select a gpmd stream and click a field to see its raw samples. The inspector accepts four case-sensitive field names, also available as `rimescope video FILE DATA LINK BASE OFFSETS`. For a clock in the data group leave Link blank (CLI dash). Otherwise Link names a sibling field whose text matches Data within the same device and packet. Leave Base blank for absolute timestamps. The scalar time columns must be integers in the same units. Analyze track reports the raw tick distribution. Missing and ambiguous fields are reported separately from decoded samples. Identify camera runs the independent telemetry-parser reader on demand.
+Use Play, Pause, Next frame or Seek. Select a gpmd stream and click a field to see its raw samples. The inspector accepts four case-sensitive field names, also available as `rimescope video FILE DATA LINK BASE OFFSETS`. For a clock in the data group leave Link blank (CLI dash). Otherwise Link names a sibling field whose text matches Data within the same device and packet. Leave Base blank for absolute timestamps. The scalar time columns must be integers in the same units. Analyze track reports the raw tick distribution. Missing and ambiguous fields are reported separately from decoded samples. Sensor plots load in a background worker. Select Raw metadata for per-packet inspection.
 
 CLI checks:
 
 - `rimescope-cli probe FILE 0 4 1` checks three frames at each seek.
 - `rimescope-cli map FILE STREAM DATA LINK BASE OFFSETS` analyzes a numeric stream index.
-- `rimescope-cli brand FILE` reports the detected device and normalized IMU counts.
+- `rimescope-cli brand FILE` reports per-channel sample counts.
 
 ## Panoramic predictions
 
@@ -52,7 +52,7 @@ A version 1 replay extension has JPEG sequences replay/front, replay/rear (640 s
 
 SLAM offers Top, Oblique and Follow. The blue route runs from Start to End. Teal marks progress and the orange arrow follows the direction from the rig midpoint to the front lens. The 3DGS view tracks the midpoint with fixed ERP orientation through a static model. Only display positions interpolate between keys at most 200 ms apart, even when --keys limits images. Landmark predictions require exact camera keys. The displayed pinholes control virtual viewpoints only.
 
-For video files without gpmd, the video command automatically requests normalized gyro and acceleration from telemetry-parser. Insta360 shutter samples use milliseconds on both graph axes. Negative timestamps are preserved. The UI displays a four-second window around the current display time.
+For video files without a custom profile, the video command automatically requests normalized gyro and acceleration from telemetry-parser. Insta360 shutter samples use milliseconds on both graph axes. Negative timestamps are preserved. The UI displays a four-second window around the current display time.
 
 ## GPS overlay
 
@@ -77,3 +77,13 @@ Run `rimescope video FILE --audit-seeks BUNDLE` for 23 seeks within a synchroniz
 Open a COLMAP text directory containing cameras.txt, images.txt and points3D.txt. The viewer uses the original image IDs, inverse camera poses, RGB landmarks and camera model names. It does not infer elapsed time, project through distortion models or import binary COLMAP. Try `rimescope crates/rimescope-io/tests/colmap`.
 
 Standalone vertex-only PLY inputs support ASCII and both binary byte orders, floating-point XYZ and optional unsigned byte red, green and blue. Gaussian attributes select the separate splat reader. Partial Gaussian properties are rejected.
+
+## Open a camera recording
+
+Launch `rimescope` for a file picker or pass a local RIMV, LRP, INSV, OSV, MOV, MP4 or RRD path. The desktop needs FFmpeg and ffprobe for camera media. Indexing checks packet extents and the common duration of up to two video streams. A shortened range warns about suspect tails. Corrupt compressed pictures can still fail to decode. Use `rimescope-cli decode FILE` to check every displayed pair through the last indexed frame.
+
+The sensor view follows the displayed picture. It reports missing channels, the nearest sample time difference and the GPS track. A timestamp estimated from the first acquired external GPS fix is labeled estimated. DJI attitude is the camera quaternion. Shutter fractions are converted to milliseconds. No synthetic accelerometer or gyroscope is generated. Raw data uses source clocks and is independent of research-bundle timing.
+
+For custom gpmd streams place a trusted JSON file at `profiles/<lowercase extension>.json` beside each executable. The profile selects tag names for `gyro` (rad/s), `accel` (m/s²), `current` and `target` (WXYZ), `gps9` (signed GPS9 with 1e7 coordinate scale), and `exposure_seconds` (float at byte offset `exposure_byte`). Vector fields use big-endian floats. The `bases_us` list, `offsets_us` and optional `link` select integer sample clocks in the same or associated stream. Unresolved multi-sample clocks are skipped. Frame-level fields use packet PTS. Profile selection is local and does not load executable plugins.
+
+In geometry replay, the bottom panels compare current (blue) and target (orange) on the same axis for each angle. Select the other tabs for the original Euler, quaternion and shortest-angle plots. Only pose keys limit the image set with `--keys`. Sensor samples retain their own cadence. Open a saved RRD directly to view its stored layout. Regenerate old recordings from their bundles to get the new tabs.
