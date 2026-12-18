@@ -138,6 +138,8 @@ fn nested_packet_and_short_data() {
 /// Decode a bounded short clip in presentation order, including reordered frames.
 /// The recording stores the preview only when explicitly requested.
 pub fn preview(scene: &mut rimescope_core::Scene, path: &Path) -> Result<()> {
+    let video_ns = crate::timing::audit(scene, path)?;
+    let mut pictures = Vec::new();
     let count = scene.frames.len();
     ensure!(
         (1..=180).contains(&count),
@@ -152,7 +154,7 @@ pub fn preview(scene: &mut rimescope_core::Scene, path: &Path) -> Result<()> {
             let mut rgb = vec![0; 480 * 240 * 3];
             pipe.read_exact(&mut rgb)
                 .with_context(|| format!("missing picture at frame {}", frame.index))?;
-            scene.preview.push(rgb);
+            pictures.push(rgb);
         }
         ensure!(pipe.read(&mut [0])? == 0, "extra frames in video");
         Ok(())
@@ -163,5 +165,7 @@ pub fn preview(scene: &mut rimescope_core::Scene, path: &Path) -> Result<()> {
     let status = child.wait()?;
     read?;
     ensure!(status.success(), "ffmpeg decode failed");
+    scene.video_ns = video_ns;
+    scene.preview = pictures;
     Ok(())
 }

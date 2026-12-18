@@ -1,6 +1,7 @@
 //! Data shared between importers and renderers.
 #[derive(Default)]
 pub struct Scene {
+    pub video_ns: Vec<i64>,
     pub preview: Vec<Vec<u8>>,
     pub clock: String,
     pub poses: Vec<Pose>,

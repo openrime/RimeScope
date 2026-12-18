@@ -10,7 +10,8 @@ fn main() -> Result<()> {
     }
     let s = rimescope_io::load(&path)?;
     if let Some(root) = args.next() {
-        rimescope_io::verify_video(&path, root.as_ref())?;
+        let video = rimescope_io::verify_video(&path, root.as_ref())?;
+        rimescope_io::timing::audit(&s, &video)?;
     }
     println!(
         "clock={} frames={} candidates={} poses={} landmarks={} model_bytes={}",

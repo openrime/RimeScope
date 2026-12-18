@@ -1,4 +1,5 @@
 pub mod media;
+pub mod timing;
 use anyhow::{Context, Result, ensure};
 use rimescope_core::{Frame, Pose, Scene};
 use sha2::{Digest, Sha256};

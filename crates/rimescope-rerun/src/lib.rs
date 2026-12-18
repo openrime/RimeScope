@@ -18,13 +18,17 @@ fn log(rec: &rr::RecordingStream, scene: &Scene) -> Result<()> {
         rec.log_static("world/trajectory", &rr::Points3D::new(path))?;
         for p in &scene.poses {
             rec.set_time_sequence("source_ns", p.ns);
-            if let Some(f) = scene.frames.iter().find(|f| {
+            if let Some((idx, f)) = scene.frames.iter().enumerate().find(|(_, f)| {
                 f.timing
                     .is_some_and(|v| v[0].checked_mul(1000) == Some(p.ns))
             }) {
                 rec.set_time_sequence("frame", f.index);
+                if let Some(ns) = scene.video_ns.get(idx) {
+                    rec.set_duration_secs("video", *ns as f64 / 1e9);
+                }
             } else {
                 rec.disable_timeline("frame");
+                rec.disable_timeline("video");
             }
             rec.log(
                 "world/camera",
@@ -41,12 +45,34 @@ fn log(rec: &rr::RecordingStream, scene: &Scene) -> Result<()> {
     }
     for (idx, f) in scene.frames.iter().enumerate() {
         rec.set_time_sequence("frame", f.index);
+        if let Some(ns) = scene.video_ns.get(idx) {
+            rec.set_duration_secs("video", *ns as f64 / 1e9);
+        }
         if let Some(t) = f.timing {
             rec.set_time_sequence(
                 "source_ns",
                 t[0].checked_mul(1000)
                     .ok_or_else(|| anyhow::anyhow!("time overflow"))?,
             );
+            for (name, value) in ["eye1", "imu_center", "curq_center", "tarq_key"]
+                .into_iter()
+                .zip(&t[1..])
+            {
+                rec.log(
+                    format!("timing/{name}_minus_eye0_us"),
+                    &rr::Scalars::new([(i128::from(*value) - i128::from(t[0])) as f64]),
+                )?;
+            }
+            if let Some(ns) = scene.video_ns.get(idx) {
+                let origin = scene.frames[0]
+                    .timing
+                    .ok_or_else(|| anyhow::anyhow!("missing time origin"))?[0];
+                let drift = i128::from(*ns) - (i128::from(t[0]) - i128::from(origin)) * 1000;
+                rec.log(
+                    "timing/video_minus_source_us",
+                    &rr::Scalars::new([drift as f64 / 1000.0]),
+                )?;
+            }
         }
         if let Some(rgb) = scene.preview.get(idx) {
             rec.log("preview", &rr::Image::from_rgb24(rgb.clone(), [480, 240]))?;
