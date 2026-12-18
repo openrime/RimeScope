@@ -14,8 +14,11 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+#[path = "seek.rs"]
+mod seek;
 type Batch = Vec<Picture>;
 struct Player {
+    audit: Option<seek::Audit>,
     graphs: Option<crate::graphs::Graphs>,
     movie: Arc<Movie>,
     file: File,
@@ -123,6 +126,9 @@ impl Player {
                 self.textures
                     .push(ctx.load_texture(format!("eye{i}"), image, Default::default()))
             }
+        }
+        if let Some(audit) = &mut self.audit {
+            audit.rendered(ctx, batch);
         }
         self.pending = None;
         ctx.request_repaint();
@@ -280,6 +286,13 @@ impl Player {
 }
 impl eframe::App for Player {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        if let Some(audit) = &mut self.audit {
+            ui.disable();
+            if audit.advance(ui.ctx(), &self.status) {
+                self.seek = audit.seek();
+                self.jump();
+            }
+        }
         self.tick(ui.ctx());
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -359,9 +372,15 @@ impl eframe::App for Player {
     }
 }
 pub fn run(path: &Path, config: Vec<String>) -> Result<()> {
-    let movie = Arc::new(rimescope_io::movie::open(path)?);
+    let auditing = config == ["--audit-seeks"];
+    let movie = Arc::new(rimescope_io::movie::open_indexed(path, auditing)?);
+    let success = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let audit = auditing
+        .then(|| seek::Audit::new(&movie, success.clone()))
+        .transpose()?;
     let track = movie.packets.last().map_or(0, |p| p.track);
     let map = match config.as_slice() {
+        [_] if auditing => Mapping::default(),
         [] => Mapping::default(),
         [data, link, base, offsets] => Mapping {
             data: data.clone(),
@@ -380,6 +399,7 @@ pub fn run(path: &Path, config: Vec<String>) -> Result<()> {
         _ => anyhow::bail!("video FILE [DATA LINK BASE OFFSETS]"),
     };
     let mut p = Player {
+        audit,
         graphs: movie
             .packets
             .is_empty()
@@ -402,6 +422,9 @@ pub fn run(path: &Path, config: Vec<String>) -> Result<()> {
         job: None,
         status: String::new(),
     };
+    if let Some(a) = &p.audit {
+        p.seek = a.seek();
+    }
     p.jump();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -418,5 +441,10 @@ pub fn run(path: &Path, config: Vec<String>) -> Result<()> {
         }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
-    .context("native viewer")
+    .context("native viewer")?;
+    anyhow::ensure!(
+        !auditing || success.load(std::sync::atomic::Ordering::Acquire),
+        "incomplete seek audit"
+    );
+    Ok(())
 }
