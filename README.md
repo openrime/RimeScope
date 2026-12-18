@@ -74,9 +74,9 @@ Run `rimescope video FILE --audit-seeks BUNDLE` for 23 seeks within a synchroniz
 
 ## Sparse model inputs
 
-Open a COLMAP text directory containing cameras.txt, images.txt and points3D.txt. The viewer uses the original image IDs, inverse camera poses, RGB landmarks and camera model names. It does not infer elapsed time, project through distortion models or import binary COLMAP. Try `rimescope crates/rimescope-io/tests/colmap`.
+Open a sparse COLMAP directory containing cameras, images and points3D in matching text or binary format. The viewer uses the original image IDs, inverse camera poses, RGB landmarks and camera model names. It does not infer elapsed time, or project through distortion models. Try `rimescope crates/rimescope-io/tests/colmap`.
 
-Standalone vertex-only PLY inputs support ASCII and both binary byte orders, floating-point XYZ and optional unsigned byte red, green and blue. Gaussian attributes select the separate splat reader. Partial Gaussian properties are rejected.
+Standalone vertex-only PLY inputs support ASCII and both binary byte orders, floating-point XYZ and optional unsigned byte red, green and blue. The viewer renders Gaussian PLY compatibility columns. Extra source columns preserve research values for inspection. Use the reference video for renderer-specific appearance. Partial Gaussian properties are rejected.
 
 ## Open a camera recording
 

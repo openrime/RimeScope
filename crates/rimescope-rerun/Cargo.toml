@@ -7,7 +7,7 @@ rust-version.workspace = true
 [dependencies]
 rimescope-core = {path="../rimescope-core"}
 rerun = {version="=0.47.0",default-features=false,features=["sdk","native_viewer"]}
-re_viewer="=0.47.0"
+re_viewer={version="=0.47.0",default-features=false,features=["default_web"]}
 anyhow.workspace = true
 re_build_info = "=0.47.0"
 re_log_channel = "=0.47.0"

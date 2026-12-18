@@ -1,3 +1,19 @@
 /target/
 *.rrd
 /*.log
+
+# Local experiments never belong in the public repository.
+/runs/
+/datasets/
+/recordings/
+*.rimv
+*.RIMV
+*.insv
+*.osv
+*.mp4
+*.npz
+*.ply
+*.onnx
+*.safetensors
+*.ckpt
+*.log

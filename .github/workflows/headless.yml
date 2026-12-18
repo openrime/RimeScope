@@ -17,3 +17,17 @@ jobs:
         run: |
           cargo tree --locked -p rimescope-app --no-default-features --prefix none -e normal > "$RUNNER_TEMP/cli.txt"
           if grep -E '^(rerun|re_viewer|eframe|rimescope-rerun) ' "$RUNNER_TEMP/cli.txt"; then exit 1; fi
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: false
+      - shell: pwsh
+        run: |
+          ./check-public.ps1
+          $features = cargo tree --locked -e features -i re_viewer
+          if ($LASTEXITCODE -or ($features -match 're_viewer feature "analytics"')) { throw 'Check viewer features' }
+          cargo build --locked -p rimescope-app --bin rimescope
