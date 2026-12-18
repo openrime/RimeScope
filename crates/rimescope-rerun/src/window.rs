@@ -28,11 +28,17 @@ pub(crate) fn show(
     let (tx, rx) = re_log_channel::log_channel(re_log_channel::LogSource::File {
         path: source.to_path_buf(),
     });
-    for m in messages {
-        tx.send(m.into())
-            .map_err(|_| anyhow::anyhow!("viewer disconnected"))?;
-    }
-    drop(tx);
+    // The receiver is drained by the event loop. Sending a whole recording
+    // synchronously here deadlocks once the channel's byte quota is reached.
+    let sender = std::thread::Builder::new()
+        .name("recording-feed".into())
+        .spawn(move || {
+            for message in messages {
+                if tx.send(message.into()).is_err() {
+                    break;
+                }
+            }
+        })?;
     let mut options = re_viewer::native::eframe_options(None);
     options.viewport = egui::ViewportBuilder::default()
         .with_icon(icon()?)
@@ -41,7 +47,7 @@ pub(crate) fn show(
         .with_inner_size([1540., 990.])
         .with_min_inner_size([720., 520.])
         .with_decorations(true);
-    eframe::run_native(
+    let result = eframe::run_native(
         "RimeScope",
         options,
         Box::new(move |cc| {
@@ -69,5 +75,9 @@ pub(crate) fn show(
             Ok(Box::new(app))
         }),
     )
-    .map_err(|e| anyhow::anyhow!("{e}"))
+    .map_err(|e| anyhow::anyhow!("{e}"));
+    sender
+        .join()
+        .map_err(|_| anyhow::anyhow!("recording feed panicked"))?;
+    result
 }
