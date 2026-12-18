@@ -53,3 +53,15 @@ A version 1 replay extension has JPEG sequences replay/front, replay/rear (640 s
 SLAM offers Top, Oblique and Follow. The blue route runs from Start to End. Teal marks progress and the orange arrow follows the direction from the rig midpoint to the front lens. The 3DGS view tracks the midpoint with fixed ERP orientation through a static model. Only display positions interpolate between keys at most 200 ms apart, even when --keys limits images. Landmark predictions require exact camera keys. The displayed pinholes control virtual viewpoints only.
 
 For video files without gpmd, the video command automatically requests normalized gyro and acceleration from telemetry-parser. Insta360 shutter samples use milliseconds on both graph axes. Negative timestamps are preserved. The UI displays a four-second window around the current display time.
+
+## GPS overlay
+
+Optional replay/sensors.json gps_arrivals rows contain source frame, latitude and longitude in degrees, fix (2 or 3), receiver day and milliseconds of day. Use changes only. These are sensitive locations. The purple markers are discrete fixes at estimated arrival times. The larger marker holds the last arrival for at most 1.5 s. Elevation is omitted. The horizontal WGS84 tangent-plane approximation is for short distances. At least three brackets and two metres of net travel are required. Registration fits yaw and translation to the rig midpoint, without scaling. Printed distances use matched times only. Residuals include clock uncertainty, receiver noise and any map scale mismatch.
+
+## Comparing short ERP recordings
+
+Run `rimescope compare MEDIA_ROOT PACKAGE_A PACKAGE_B [X Y]`. Both packages must use the same source, map, camera poses, source frames, clocks and relative presentation times. Media references are checked against the trusted root and digest. The default is a 480 by 240 preview. Specify even source pixel coordinates for a native 480 by 240 crop. The second tab stacks A above B in one image so zoom and pan stay locked. The difference view amplifies absolute RGB differences eightfold. The graph reports the unamplified mean. Compression can contribute to either metric.
+
+## Dual video seek audit
+
+Run `rimescope video FILE --audit-seeks` on a dual-track recording with at least 23 unique first-track PTS values. The desktop player seeks to the first, middle and last frames and 20 seeded targets. Each request starts 10 microseconds early to tolerate rounding. CSV reports the target, displayed texture timestamps, local interval and elapsed time through viewport readback. No screenshot is saved. This checks timestamps and rendering completion, without image identification or a pose query.
