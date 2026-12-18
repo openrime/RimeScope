@@ -97,3 +97,40 @@ Build with `cargo build --locked` and run `./smoke-windows.ps1` in an interactiv
 - `rimescope-cli decode FILE` flags near-white runs using a sparse RGB sample over both decoded previews. This is a warning, never a reason to discard video. Decode errors stop playback. Choose Find valid pair to probe up to four subsequent keyframes, or run `rimescope-cli recover FILE AFTER_US`. The recovered pair's PTS is reported without filling the gap.
 - Open a sparse COLMAP directory containing cameras, images and points3D in text or binary form. The binary reader takes precedence and rejects unsupported models and truncated arrays. It displays extrinsics and colored points in reconstruction units. Observations, per-frame rig constraints and intrinsics are not used to infer metric scale or timestamps.
 - Generate the local runtime crate license inventory with `cargo tree --locked --prefix none -e normal --format "{p}|{l}"`. Check the separate FFmpeg build and distribution notices before redistribution.
+
+## Local research lab
+
+Run `rimescope lab` or prefill the form with `rimescope lab IMAGES NEW_RUN COLMAP_EXE [BRUSH_EXE]`. Choose trusted executable files yourself. A recording or run file cannot supply a command. The built-in provider list supports sparse COLMAP and sparse COLMAP followed by Brush. The GUI opens the validated result in a separate viewer and keeps the run log available. Cancel terminates an active job. Use a fresh output directory for each attempt.
+
+Use a flat folder of ordered JPEG or PNG perspective images with common intrinsics. The preset uses video matching, one PINHOLE camera and CPU SfM. Rectify fisheye inputs externally for geometry work. This baseline does not solve a calibrated dual-camera rig. The runner copies images locally so the training dataset remains replayable. Budget disk space for one copy per run. No remote execution, installation or model download is performed by the runner.
+
+Tested locally with COLMAP 4.2.1 and Brush v0.3.0. These separate executables are user-supplied. Example commands in PowerShell:
+
+```powershell
+rimescope-cli run $images $newSfm $colmap
+rimescope-cli run $images $runA $colmap $brush 60 512
+rimescope-cli run $images $runB $colmap $brush 240 768
+rimescope models $runA $runB
+rimescope-cli evaluate $referenceTum $candidateTum $newReport
+```
+
+Each run stores input hashes and settings in inputs.json and process output in run.log. A successful run writes run.json with registered counts, timings and result path. The two-model viewer validates input and PLY digests. Independent SfM reconstructions can differ in scale and orientation. Camera controls are independent. Use matched renders for pixel comparisons. The trajectory report uses exact timestamp matches, the first matched rigid pose as origin, no scale adjustment and adjacent matched poses for RPE. Translation errors use input units. An arbitrary reference trajectory provides no absolute ground truth.
+
+### Captures and comparisons
+
+A version 1 SLAM capture uses kind `slam`, timestamps.csv, trajectories/optimized.tum and geometry/landmarks.ply. It can omit Gaussian data and video. Optional geometry/observations.csv and geometry/predictions.csv share the key frame, eye, landmark_id and observation_index in identical order. Landmark IDs index PLY rows from zero. The last three columns are measured u_px, v_px, source_pts_us and predicted u_px, v_px, row_delta_us respectively. The producer evaluates predictions at measured sensor row times. The viewer reports in-sample pixel residuals and overlays green measurements, blue predictions and red segments. Stereo JPEGs use eye0 and eye1 subfolders, numbered from 0000 in frame order. Sensor and preview sizes define the pixel-center mapping.
+
+```powershell
+rimescope $capture
+rimescope-cli $capture
+rimescope compare --research --wipe $root $bundleA $bundleB 3480 1640
+rimescope-cli score $root $bundleA $bundleB 3480 1640 7235 7405 $newJson
+```
+
+Strict comparison requires the same model. Explicit research mode and score allow different model digests but still require matching sources, clocks, frames, output camera keys, ERP dimensions and display times. Both modes verify referenced videos. Omit --wipe for linked panels and amplified RGB differences. In the wipe view use A, B, Split, or drag the boundary. At native crop resolution right-click the visible static edge to record a source pixel and export a new local CSV.
+
+Score uses a 480 × 240 crop centered on a proposed seam. A signed vertical discontinuity is estimated by extrapolating dominant near-horizontal edges on both sides. Flat or inconsistent strips produce missing values. Luminance, horizontal detail, secondary edge response, brightness change and edge-step change are diagnostics. Other scene edges, camera motion and ambiguous textures can confound them. Inspect the paired coverage and annotations before interpreting a score. No automatic quality ranking is implied.
+
+### Source-only CI
+
+Run `./check-public.ps1` before publishing. New experiments belong outside the checkout. The workflow runs small source fixtures, headless tests and an independent Windows build. It has no artifact upload, dataset checkout or cache publish step. Hosted builds still download normal Rust dependencies. The file budget is 512 KiB per file and 8 MiB total. CI runs after a push and cannot remove already-pushed objects. Review the outgoing history locally too.
