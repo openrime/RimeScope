@@ -5,6 +5,25 @@ fn main() -> Result<()> {
         args.next()
             .context("usage: rimescope-cli INPUT [MEDIA_ROOT]")?,
     );
+    if path == std::path::Path::new("score") {
+        let a: Vec<_> = args.map(std::path::PathBuf::from).collect();
+        anyhow::ensure!(a.len() == 8, "score ROOT A B X Y FIRST LAST NEW_JSON");
+        let crop = [
+            a[3].to_string_lossy().parse()?,
+            a[4].to_string_lossy().parse()?,
+        ];
+        let (pair, models) = rimescope_io::compare::pair([&a[1], &a[2]], &a[0], Some(crop), true)?;
+        let score = rimescope_io::metrics::report(
+            &pair,
+            &models,
+            crop,
+            a[5].to_string_lossy().parse()?,
+            a[6].to_string_lossy().parse()?,
+        )?;
+        std::fs::File::create_new(&a[7])
+            .and_then(|mut f| std::io::Write::write_all(&mut f, score.to_string().as_bytes()))?;
+        return Ok(());
+    }
     if path == std::path::Path::new("recover") {
         let movie =
             rimescope_io::movie::open(args.next().context("recover FILE AFTER_US")?.as_ref())?;
@@ -115,6 +134,9 @@ fn main() -> Result<()> {
         return rimescope_io::media::inspect(args.next().context("inspect FILE")?.as_ref());
     }
     let s = rimescope_io::load(&path)?;
+    if !s.observations.is_empty() {
+        println!("residuals={}", rimescope_io::metrics::errors(&s));
+    }
     if let Some(root) = args.next() {
         let video = rimescope_io::verify_video(&path, root.as_ref())?;
         rimescope_io::timing::audit(&s, &video)?;

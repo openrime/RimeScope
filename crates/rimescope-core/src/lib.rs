@@ -10,6 +10,7 @@ pub struct IndexedCamera {
 }
 #[derive(Default)]
 pub struct Scene {
+    pub observations: std::collections::BTreeMap<(i64, u8), Vec<Residual>>,
     pub cameras: Vec<IndexedCamera>,
     pub colors: Vec<[u8; 3]>,
     pub erp: geometry::Panorama,
@@ -20,6 +21,17 @@ pub struct Scene {
     pub frames: Vec<Frame>,
     pub gaussians: Option<Vec<u8>>,
     pub landmarks: Vec<[f32; 3]>,
+}
+pub struct Residual {
+    pub landmark: usize,
+    pub observed: [f32; 2],
+    pub prediction: [f32; 2],
+    pub row_delta_us: f64,
+}
+impl Residual {
+    pub fn error(&self) -> f32 {
+        (self.observed[0] - self.prediction[0]).hypot(self.observed[1] - self.prediction[1])
+    }
 }
 pub struct Pose {
     pub ns: i64,

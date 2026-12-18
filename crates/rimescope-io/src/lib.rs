@@ -1,6 +1,7 @@
 mod cloud;
 mod colmap;
 pub mod media;
+mod slam;
 pub mod timing;
 use anyhow::{Context, Result, ensure};
 use rimescope_core::{Frame, Pose, Scene};
@@ -109,6 +110,9 @@ pub fn load(path: &Path) -> Result<Scene> {
     let meta: serde_json::Value = serde_json::from_reader(File::open(path.join("manifest.json"))?)?;
     ensure!(meta["version"] == 1, "unsupported bundle version");
     scene.clock = meta["clock"].as_str().context("missing clock")?.to_owned();
+    if meta["kind"] == "slam" {
+        return slam::read(path, &meta, scene);
+    }
     let mut frames = BTreeMap::new();
     let mut expected = BTreeMap::new();
     for row in rows(
@@ -310,5 +314,6 @@ fn read_panorama(path: &Path, scene: &mut Scene) -> Result<()> {
     Ok(())
 }
 pub mod compare;
+pub mod metrics;
 pub mod replay;
 pub mod sensors;

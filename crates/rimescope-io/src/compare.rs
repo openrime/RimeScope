@@ -31,9 +31,34 @@ fn aligned(a: &Scene, b: &Scene) -> bool {
         && a.erp.centers == b.erp.centers
         && a.erp.axes == b.erp.axes
 }
-pub fn pair(paths: [&Path; 2], root: &Path, crop: Option<[usize; 2]>) -> Result<[Scene; 2]> {
+fn validate(a: &(String, String), b: &(String, String), research: bool) -> Result<()> {
+    ensure!(a.0 == b.0, "source mismatch");
+    ensure!(
+        research || a.1 == b.1,
+        "different models require --research"
+    );
+    Ok(())
+}
+
+#[test]
+fn research_only_relaxes_model_identity() {
+    let a = ("src".into(), "one".into());
+    let b = ("src".into(), "two".into());
+    assert!(validate(&a, &b, false).is_err());
+    assert!(validate(&a, &b, true).is_ok());
+    assert!(validate(&a, &("other".into(), "one".into()), true).is_err());
+}
+
+pub fn pair(
+    paths: [&Path; 2],
+    root: &Path,
+    crop: Option<[usize; 2]>,
+    research: bool,
+) -> Result<([Scene; 2], [String; 2])> {
     let ids = identity(paths[0])?;
-    ensure!(ids == identity(paths[1])?, "source or model mismatch");
+    let other = identity(paths[1])?;
+    validate(&ids, &other, research)?;
+    println!("A={} B={}", ids.1, other.1);
     let mut scenes = [crate::load(paths[0])?, crate::load(paths[1])?];
     ensure!(
         aligned(&scenes[0], &scenes[1]),
@@ -85,7 +110,7 @@ pub fn pair(paths: [&Path; 2], root: &Path, crop: Option<[usize; 2]>) -> Result<
         ids.1,
         scenes[0].frames.len()
     );
-    Ok(scenes)
+    Ok((scenes, [ids.1, other.1]))
 }
 
 #[test]

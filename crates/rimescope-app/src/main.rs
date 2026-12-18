@@ -1,9 +1,12 @@
 mod graphs;
 mod player;
+mod wipe;
 use anyhow::{Context, Result};
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
     if args.next_if(|a| a == "compare").is_some() {
+        let research = args.next_if(|v| v == "--research").is_some();
+        let wipe = args.next_if(|v| v == "--wipe").is_some();
         let mut path = || {
             args.next()
                 .map(std::path::PathBuf::from)
@@ -19,8 +22,11 @@ fn main() -> Result<()> {
             }
             _ => anyhow::bail!("compare ROOT A B [X Y]"),
         };
-        let scenes = rimescope_io::compare::pair([&a, &b], &root, crop)?;
-        return rimescope_rerun::compare::show(&a, scenes, crop);
+        let (scenes, models) = rimescope_io::compare::pair([&a, &b], &root, crop, research)?;
+        if wipe {
+            return wipe::show(scenes, models, crop);
+        }
+        return rimescope_rerun::compare::show(&a, scenes, crop, models);
     }
     let geometry = args.next_if(|a| a == "geometry").is_some();
     let keys = args.next_if(|v| v == "--keys").is_some();

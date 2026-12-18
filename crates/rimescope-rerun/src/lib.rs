@@ -120,6 +120,40 @@ fn log(rec: &rr::RecordingStream, scene: &Scene) -> Result<()> {
                 )?;
             }
         }
+        if !scene.observations.is_empty() {
+            for eye in 0..2 {
+                let group = format!("eye{eye}");
+                let obs = scene
+                    .observations
+                    .get(&(f.index, eye))
+                    .map_or(&[][..], Vec::as_slice);
+                rec.log(
+                    format!("{group}/measured"),
+                    &rr::Points2D::new(obs.iter().map(|v| v.observed))
+                        .with_colors([rr::Color::from_rgb(22, 210, 112)]),
+                )?;
+                rec.log(
+                    format!("{group}/predicted"),
+                    &rr::Points2D::new(obs.iter().map(|v| v.prediction))
+                        .with_colors([rr::Color::from_rgb(65, 128, 255)]),
+                )?;
+                rec.log(
+                    format!("{group}/residual"),
+                    &rr::LineStrips2D::new(obs.iter().map(|v| vec![v.observed, v.prediction]))
+                        .with_colors([rr::Color::from_rgb(255, 65, 48)]),
+                )?;
+                if !obs.is_empty() {
+                    let mut errors: Vec<_> = obs.iter().map(|v| v.error()).collect();
+                    errors.sort_by(f32::total_cmp);
+                    for (name, p) in [("p50", 50), ("p95", 95), ("max", 100)] {
+                        rec.log(
+                            format!("error_px/{group}/{name}"),
+                            &rr::Scalars::new([errors[(errors.len() - 1) * p / 100] as f64]),
+                        )?;
+                    }
+                }
+            }
+        }
         if let Some(rgb) = scene.preview.get(idx) {
             rec.log("preview", &rr::Image::from_rgb24(rgb.clone(), [480, 240]))?;
         }

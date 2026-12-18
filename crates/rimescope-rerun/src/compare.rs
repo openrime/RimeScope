@@ -9,11 +9,19 @@ use rerun::{
 use rimescope_core::Scene;
 use std::path::Path;
 
-pub fn show(source: &Path, [a, b]: [Scene; 2], crop: Option<[usize; 2]>) -> Result<()> {
+pub fn show(
+    source: &Path,
+    [a, b]: [Scene; 2],
+    crop: Option<[usize; 2]>,
+    models: [String; 2],
+) -> Result<()> {
     let (rec, storage) = rr::RecordingStreamBuilder::new("RimeScope A/B").memory()?;
     let mode = crop.map_or_else(|| "preview".into(), |[x, y]| format!("1:1 crop at {x},{y}"));
     let image = |label: &str, path: &str| Spatial2DView::new(label).with_origin(path.to_owned());
-    let pair = Horizontal::new([image("A", "/a").into(), image("B", "/b").into()]);
+    let pair = Horizontal::new([
+        image(&format!("A · {}", &models[0][..12]), "/a").into(),
+        image(&format!("B · {}", &models[1][..12]), "/b").into(),
+    ]);
     let plots = Horizontal::new([
         image("Absolute RGB difference × 8", "/diff").into(),
         TimeSeriesView::new("Mean absolute RGB difference (0–255)")
