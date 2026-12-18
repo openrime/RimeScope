@@ -7,7 +7,7 @@ fn log(rec: &rr::RecordingStream, scene: &Scene) -> Result<()> {
         let splats = rr::GaussianSplats3D::from_ply_file_contents(bytes, None)?;
         rec.log_static("world/model", &splats)?;
     }
-    if !scene.cameras.is_empty() {
+    if !scene.cameras.is_empty() || !scene.colors.is_empty() {
         if !scene.landmarks.is_empty() {
             rec.log_static(
                 "world/points",
@@ -20,6 +20,9 @@ fn log(rec: &rr::RecordingStream, scene: &Scene) -> Result<()> {
                     )
                     .with_radii([rr::Radius::new_ui_points(2.)]),
             )?;
+        }
+        if scene.cameras.is_empty() {
+            return Ok(());
         }
         rec.log_static(
             "world/centers",

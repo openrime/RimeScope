@@ -11,3 +11,4 @@ csv = "1"
 serde_json.workspace=true
 anyhow.workspace = true
 telemetry-parser = {git="https://github.com/AdrianEddy/telemetry-parser",rev="0c14d5e45c7514f08167375989d0814d0e7a2bd2"}
+ply-rs-bw = "=4.0.1"

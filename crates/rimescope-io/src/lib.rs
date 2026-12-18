@@ -1,3 +1,4 @@
+mod cloud;
 mod colmap;
 pub mod media;
 pub mod timing;
@@ -98,7 +99,7 @@ pub fn load(path: &Path) -> Result<Scene> {
     if path.is_file() {
         match path.extension().and_then(|s| s.to_str()) {
             Some("tum") => scene.poses = trajectory(path)?,
-            Some("ply") => scene.gaussians = Some(fs::read(path)?),
+            Some("ply") => return cloud::load(path),
             _ => anyhow::bail!("expected bundle directory, Gaussian PLY or TUM"),
         }
         return Ok(scene);
