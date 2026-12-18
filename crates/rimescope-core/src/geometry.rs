@@ -45,12 +45,20 @@ impl Camera {
             .all(|(&v, n)| v >= -0.5 && v < n as f64 - 0.5)
     }
     pub fn row_offset_us(&self, row: f64) -> Option<f64> {
-        if matches!(self.model, Model::Equirectangular) || !self.valid_pixel([0., row]) {
+        if !self.readout_us.is_finite()
+            || matches!(self.model, Model::Equirectangular)
+            || !self.valid_pixel([0., row])
+        {
             return None;
         }
         Some(((row + 0.5) / self.size[1] as f64 - 0.5) * self.readout_us)
     }
     pub fn project(&self, ray: [f64; 3]) -> Option<[f64; 2]> {
+        if !matches!(self.model, Model::Equirectangular)
+            && self.focal.iter().any(|f| !f.is_finite() || *f <= 0.)
+        {
+            return None;
+        }
         let [x, y, z] = unit(ray)?;
         let v = match self.model {
             Model::Equirectangular => {
@@ -90,7 +98,10 @@ impl Camera {
         self.valid_pixel(p).then_some(p)
     }
     pub fn unproject(&self, p: [f64; 2]) -> Option<[f64; 3]> {
-        if !self.valid_pixel(p) {
+        if !self.valid_pixel(p)
+            || (!matches!(self.model, Model::Equirectangular)
+                && self.focal.iter().any(|f| !f.is_finite() || *f <= 0.))
+        {
             return None;
         }
         let [x, y]: [f64; 2] = std::array::from_fn(|i| (p[i] - self.principal[i]) / self.focal[i]);
@@ -210,4 +221,46 @@ fn no_stale_overlay() {
     let xyz = [[1., 0., 2.], [2., 0., 0.]];
     assert_eq!(p.pixels(4, &xyz), [[240., 120.], [360., 120.]]);
     assert!(p.pixels(5, &xyz).is_empty());
+}
+#[test]
+fn analytical_rays_and_readout() {
+    let mut c = Camera {
+        size: [800, 400],
+        focal: [100., 100.],
+        principal: [399.5, 199.5],
+        readout_us: 15360.,
+        model: Model::Pinhole,
+    };
+    for (model, x) in [
+        (Model::Pinhole, 100.),
+        (
+            Model::FisheyeMei {
+                xi: 1.,
+                radial: [0.; 2],
+                tangential: [0.; 2],
+            },
+            100. * (2f64.sqrt() - 1.),
+        ),
+        (
+            Model::KannalaBrandt {
+                coeff: [0.; 4],
+                max_theta: 1.7,
+            },
+            25. * PI,
+        ),
+        (Model::Equirectangular, 100.),
+    ] {
+        c.model = model;
+        let Some([u, v]) = c.project([1., 0., 1.]) else {
+            panic!("missing projection")
+        };
+        assert!((u - 399.5 - x).abs() < 1e-7 && (v - 199.5).abs() < 1e-7);
+        assert_eq!(c.project([0.; 3]), None);
+    }
+    c.model = Model::Pinhole;
+    assert_eq!(c.row_offset_us(99.5), Some(-3840.));
+    assert_eq!(c.row_offset_us(299.5), Some(3840.));
+    assert_eq!(c.project([1., 1., -1.]), None);
+    c.focal[0] = 0.;
+    assert_eq!(c.project([0., 0., 1.]), None);
 }
