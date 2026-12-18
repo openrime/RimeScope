@@ -28,7 +28,7 @@ fn main() -> Result<()> {
             args.next().is_none() && root.is_none(),
             "geometry [--keys] BUNDLE [NEW.rrd]"
         );
-        return rimescope_rerun::geometry::view(&scene, v, keys, out.as_deref());
+        return rimescope_rerun::geometry::view(&path, &scene, v, keys, out.as_deref());
     }
     if let Some(root) = root {
         let video = rimescope_io::verify_video(&path, root.as_ref())?;
@@ -63,5 +63,5 @@ fn main() -> Result<()> {
     }
     let output = args.next().map(std::path::PathBuf::from);
     anyhow::ensure!(args.next().is_none(), "too many arguments");
-    rimescope_rerun::view(&scene, output.as_deref())
+    rimescope_rerun::view(&path, &scene, output.as_deref())
 }

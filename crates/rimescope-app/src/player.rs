@@ -404,11 +404,13 @@ pub fn run(path: &Path, config: Vec<String>) -> Result<()> {
     };
     p.jump();
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1280., 900.]),
+        viewport: egui::ViewportBuilder::default()
+            .with_icon(rimescope_rerun::window::icon()?)
+            .with_inner_size([1280., 900.]),
         ..Default::default()
     };
     eframe::run_native(
-        "RimeScope | Video and telemetry",
+        "RimeScope",
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_theme(egui::Theme::Dark);

@@ -3,7 +3,7 @@ use rerun::{
     self as rr,
     blueprint::{
         Blueprint, BlueprintPanel, ContainerLike, Horizontal, SelectionPanel, Spatial2DView,
-        Spatial3DView, TimePanel, TimeSeriesView, Vertical, components::PanelState,
+        Spatial3DView, Tabs, TimePanel, TimeSeriesView, Vertical, components::PanelState,
     },
 };
 use rimescope_core::{
@@ -12,7 +12,10 @@ use rimescope_core::{
 };
 
 const APP: &str = "RimeScope Geometry";
-fn layout() -> (Blueprint, String) {
+#[path = "motion.rs"]
+mod motion;
+type Cameras = Vec<(String, &'static str)>;
+fn layout() -> (Blueprint, Cameras) {
     let image = |label: &str, path: &str| -> ContainerLike {
         Spatial2DView::new(label)
             .with_origin(path.to_string())
@@ -25,18 +28,24 @@ fn layout() -> (Blueprint, String) {
     };
     let eyes = Horizontal::new([image("Front", "/front"), image("Rear", "/rear")]);
     let film = Vertical::new([eyes.into(), image("Panorama + predicted landmarks", "/erp")]);
-    let model: ContainerLike = Spatial3DView::new("3DGS | reconstructed scene")
-        .with_origin("/model")
-        .into();
-    let path = match &model {
-        ContainerLike::View(v) => v.blueprint_path().to_string(),
-        _ => unreachable!(),
+    let mut paths = vec![];
+    let mut tracked = |label: &str, root: &str, entity: &'static str| {
+        let view: ContainerLike = Spatial3DView::new(label)
+            .with_origin(root.to_string())
+            .into();
+        if let ContainerLike::View(v) = &view {
+            paths.push((v.blueprint_path().to_string(), entity));
+        }
+        view
     };
     let maps = Vertical::new([
-        Spatial3DView::new("SLAM | track and landmarks")
-            .with_origin("/slam")
-            .into(),
-        model,
+        Tabs::new([
+            tracked("SLAM · Top", "/slam", "/slam/top"),
+            tracked("Oblique", "/slam", "/slam/oblique"),
+            tracked("Follow", "/slam", "/slam/follow"),
+        ])
+        .into(),
+        tracked("3DGS · Rig midpoint", "/model", "/model/camera"),
     ]);
     let visual = Horizontal::new([film.into(), maps.into()]).with_column_shares(vec![0.56, 0.44]);
     let imu = Horizontal::new([
@@ -45,8 +54,16 @@ fn layout() -> (Blueprint, String) {
         plot("Exposure (ms)", "/shutter"),
     ]);
     let pose = Horizontal::new([
-        plot("CurQ (deg)", "/current"),
-        plot("TarQ (deg)", "/target"),
+        Tabs::new([
+            plot("CurQ · deg", "/current"),
+            plot("CurQ · Quaternion", "/cur_q"),
+        ])
+        .into(),
+        Tabs::new([
+            plot("TarQ · deg", "/target"),
+            plot("TarQ · Quaternion", "/tar_q"),
+        ])
+        .into(),
         plot("Correction (deg)", "/delta"),
     ]);
     (
@@ -59,11 +76,12 @@ fn layout() -> (Blueprint, String) {
         .with_time_panel(
             TimePanel::new()
                 .with_timeline("video")
+                .with_loop_mode(rr::blueprint::components::LoopMode::All)
                 .with_state(PanelState::Collapsed),
         )
         .with_selection_panel(SelectionPanel::new().with_state(PanelState::Collapsed))
         .with_blueprint_panel(BlueprintPanel::new().with_state(PanelState::Collapsed)),
-        path,
+        paths,
     )
 }
 fn column(
@@ -76,7 +94,7 @@ fn column(
         Some("X" | "roll") => rr::Color::from_rgb(210, 79, 62),
         Some("Y" | "pitch") => rr::Color::from_rgb(24, 157, 114),
         Some("Z" | "yaw") => rr::Color::from_rgb(58, 118, 222),
-        Some("norm") => rr::Color::from_rgb(159, 100, 212),
+        Some("norm" | "W") => rr::Color::from_rgb(159, 100, 212),
         _ => rr::Color::from_rgb(223, 137, 36),
     };
     rec.log_static(path, &rr::SeriesLines::new().with_colors([color]))?;
@@ -164,6 +182,20 @@ fn log(rec: &rr::RecordingStream, s: &Scene, v: Signals, keys: bool) -> Result<(
         )?;
     }
     column(rec, "shutter/ms", &frames, v.frames.iter().map(|r| r.2))?;
+    for (k, name) in ["W", "X", "Y", "Z"].iter().enumerate() {
+        column(
+            rec,
+            &format!("cur_q/{name}"),
+            &cur,
+            v.current.iter().map(|r| r.1[k]),
+        )?;
+        column(
+            rec,
+            &format!("tar_q/{name}"),
+            &frames,
+            v.frames.iter().map(|r| r.1[k]),
+        )?;
+    }
     let delta = s
         .frames
         .iter()
@@ -182,28 +214,35 @@ fn log(rec: &rr::RecordingStream, s: &Scene, v: Signals, keys: bool) -> Result<(
         None,
     )?;
     rec.log_static("model/gaussians", &splats)?;
-    rec.log_static(
-        "slam/map",
-        &rr::Points3D::new(s.landmarks.iter().copied())
-            .with_radii([rr::Radius::new_ui_points(1.)])
-            .with_colors([rr::Color::from_rgb(145, 167, 181)]),
-    )?;
-    let track = s.poses.iter().map(|p| p.position).collect::<Vec<_>>();
-    rec.log_static(
-        "slam/path",
-        &rr::LineStrips3D::new([track]).with_colors([rr::Color::from_rgb(118, 148, 190)]),
-    )?;
-    let mut past = vec![];
+    let mut motion = motion::Playback::new(rec, s)?;
     let mut shown = 0;
     for (f, images) in s.frames.iter().zip(v.images) {
         let center = s.erp.centers.get(&f.index);
-        if keys && center.is_none() {
-            continue;
-        }
+
         let clock = f.timing.context("missing clock")?;
         let ns = time(clock[0], first[0])?;
         rec.set_duration_secs("video", ns as f64 * 1e-9);
         rec.set_time_sequence("frame", f.index);
+        motion.frame(rec, clock[0])?;
+        if center.is_some() {
+            let p = s
+                .poses
+                .iter()
+                .find(|p| Some(p.ns) == clock[0].checked_mul(1000))
+                .context("missing pose")?;
+            rec.log(
+                "slam/camera",
+                &rr::Transform3D::from_translation_rotation(
+                    p.position,
+                    rr::Quaternion::from_xyzw(p.xyzw),
+                ),
+            )?;
+        } else {
+            rec.log("slam/camera", &rr::Clear::flat())?;
+        }
+        if keys && center.is_none() {
+            continue;
+        }
         for (name, bytes) in ["front", "rear", "erp"].iter().zip(images) {
             rec.log(
                 *name,
@@ -221,68 +260,21 @@ fn log(rec: &rr::RecordingStream, s: &Scene, v: Signals, keys: bool) -> Result<(
                 .with_radii([rr::Radius::new_ui_points(0.8)])
                 .with_colors([rr::Color::from_rgb(32, 235, 190)]),
         )?;
-        if let Some(c) = center {
-            let p = s
-                .poses
-                .iter()
-                .find(|p| Some(p.ns) == clock[0].checked_mul(1000))
-                .context("missing camera")?;
-            past.push(p.position);
-            let mid = c.map(|x| x as f32);
-            let rear = std::array::from_fn::<_, 3, _>(|i| 2. * mid[i] - p.position[i]);
-            let z = std::array::from_fn::<_, 3, _>(|i| p.position[i] - mid[i]);
-            let tip = |k: f32| std::array::from_fn::<_, 3, _>(|i| mid[i] + k * z[i]);
-            rec.log(
-                "slam/camera",
-                &rr::Transform3D::from_translation_rotation(
-                    p.position,
-                    rr::Quaternion::from_xyzw(p.xyzw),
-                ),
-            )?;
-            rec.log(
-                "slam/eyes",
-                &rr::Points3D::new([p.position, rear])
-                    .with_colors([
-                        rr::Color::from_rgb(255, 150, 50),
-                        rr::Color::from_rgb(80, 200, 255),
-                    ])
-                    .with_radii([rr::Radius::new_ui_points(4.)]),
-            )?;
-            rec.log(
-                "slam/axes",
-                &rr::LineStrips3D::new([[p.position, tip(4.)], [rear, tip(-4.)]]).with_colors([
-                    rr::Color::from_rgb(255, 150, 50),
-                    rr::Color::from_rgb(80, 200, 255),
-                ]),
-            )?;
-            rec.log(
-                "model/position",
-                &rr::Points3D::new([mid])
-                    .with_radii([rr::Radius::new_ui_points(4.)])
-                    .with_colors([rr::Color::from_rgb(255, 160, 45)]),
-            )?;
-            if past.len() > 1 {
-                rec.log(
-                    "slam/traveled",
-                    &rr::LineStrips3D::new([past.clone()])
-                        .with_colors([rr::Color::from_rgb(80, 241, 189)])
-                        .with_radii([rr::Radius::new_ui_points(2.)]),
-                )?;
-            }
-        } else {
-            for path in ["slam/eyes", "slam/axes", "slam/camera", "model/position"] {
-                rec.log(path, &rr::Clear::flat())?;
-            }
-        }
         shown += 1;
     }
     println!(
         "Geometry: {shown} displayed frames and {} pose keys",
-        past.len()
+        s.erp.centers.len()
     );
     Ok(())
 }
-pub fn view(s: &Scene, v: Signals, keys: bool, out: Option<&std::path::Path>) -> Result<()> {
+pub fn view(
+    source: &std::path::Path,
+    s: &Scene,
+    v: Signals,
+    keys: bool,
+    out: Option<&std::path::Path>,
+) -> Result<()> {
     let builder = rr::RecordingStreamBuilder::new(APP);
     if let Some(path) = out {
         ensure!(!path.exists(), "refusing to overwrite recording");
@@ -294,40 +286,7 @@ pub fn view(s: &Scene, v: Signals, keys: bool, out: Option<&std::path::Path>) ->
     let (rec, storage) = builder.memory()?;
     log(&rec, s, v, keys)?;
     rec.flush_blocking()?;
-    let token = re_viewer::MainThreadToken::i_promise_i_am_on_the_main_thread();
-    let runtime = tokio::runtime::Runtime::new()?;
-    let (tx, rx) = re_log_channel::log_channel(re_log_channel::LogSource::Sdk);
-    for m in storage.take() {
-        tx.send(m.into())
-            .map_err(|_| anyhow::anyhow!("viewer disconnected"))?;
-    }
-    drop(tx);
-    re_viewer::run_native_app(
-        token,
-        Box::new(move |cc| {
-            let opts = re_viewer::StartupOptions {
-                persist_state: false,
-                check_for_updates_on_startup: Some(false),
-                ..Default::default()
-            };
-            let mut app = re_viewer::App::new(
-                token,
-                re_build_info::cargo_build_info!(),
-                re_viewer::AppEnvironment::Custom("RimeScope".into()),
-                opts,
-                cc,
-                None,
-                re_viewer::AsyncRuntimeHandle::new_native(runtime.handle().clone()),
-            );
-            if app.agent_panel_open() {
-                app.toggle_agent_panel();
-            }
-            app.add_log_receiver(rx);
-            Ok(Box::new(app))
-        }),
-        None,
-    )
-    .map_err(|e| anyhow::anyhow!("{e}"))
+    crate::window::show(storage.take(), source)
 }
 // Rerun 0.47 has no high-level camera setter on Spatial3DView.
 // Add the official EyeControls3D archetype to that view before activation.
@@ -336,7 +295,7 @@ fn configure(rec: &rr::RecordingStream, s: &Scene) -> Result<()> {
         re_log_msg::LogMsg,
         re_sdk_types::blueprint::{archetypes::EyeControls3D, components::Eye3DKind},
     };
-    let (blueprint, model_path) = layout();
+    let (blueprint, paths) = layout();
     let (tmp, buf) = rr::RecordingStreamBuilder::new(APP).memory()?;
     blueprint.send(&tmp, Default::default())?;
     tmp.flush_blocking()?;
@@ -357,14 +316,17 @@ fn configure(rec: &rr::RecordingStream, s: &Scene) -> Result<()> {
         .context("no ERP midpoint")?;
     let look: [f32; 3] = std::array::from_fn(|i| (pos[i] + s.erp.axes[2][i]) as f32);
     camera.set_time_sequence("blueprint", 0);
-    camera.log(
-        format!("{model_path}/EyeControls3D"),
-        &EyeControls3D::new()
-            .with_kind(Eye3DKind::FirstPerson)
-            .with_position(pos.map(|x| x as f32))
-            .with_look_target(look)
-            .with_eye_up(s.erp.axes[1].map(|x| -x as f32)),
-    )?;
+    for (model_path, entity) in paths {
+        camera.log(
+            format!("{model_path}/EyeControls3D"),
+            &EyeControls3D::new()
+                .with_kind(Eye3DKind::FirstPerson)
+                .with_tracking_entity(entity)
+                .with_position(pos.map(|x| x as f32))
+                .with_look_target(look)
+                .with_eye_up(s.erp.axes[1].map(|x| -x as f32)),
+        )?;
+    }
     camera.flush_blocking()?;
     messages.extend(
         extra

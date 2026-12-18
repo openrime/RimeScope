@@ -12,3 +12,5 @@ anyhow.workspace = true
 re_build_info = "=0.47.0"
 re_log_channel = "=0.47.0"
 tokio = {version="1",features=["rt-multi-thread"]}
+eframe = {version="=0.38.1", default-features=false, features=["wgpu"]}
+resvg = {version="=0.50.0", default-features=false}

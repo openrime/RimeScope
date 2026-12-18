@@ -11200,10 +11200,12 @@ name = "rimescope-rerun"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "eframe",
  "re_build_info",
  "re_log_channel",
  "re_viewer",
  "rerun",
+ "resvg",
  "rimescope-core",
  "tokio",
 ]
