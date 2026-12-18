@@ -65,3 +65,15 @@ Run `rimescope compare MEDIA_ROOT PACKAGE_A PACKAGE_B [X Y]`. Both packages must
 ## Dual video seek audit
 
 Run `rimescope video FILE --audit-seeks` on a dual-track recording with at least 23 unique first-track PTS values. The desktop player seeks to the first, middle and last frames and 20 seeded targets. Each request starts 10 microseconds early to tolerate rounding. CSV reports the target, displayed texture timestamps, local interval and elapsed time through viewport readback. No screenshot is saved. This checks timestamps and rendering completion, without image identification or a pose query.
+
+## Ground reference and pose audit
+
+The geometry workspace uses the negative ERP down axis as world up. Grid spacing is one map unit. The horizontal grid sits one unit below the lowest rig midpoint. This is a display reference only. Older RRD files retain their old blueprint.
+
+Run `rimescope video FILE --audit-seeks BUNDLE` for 23 seeks within a synchronized window. The player compares both decoded RGB buffers with the paired JPEG previews at 512 square, permits 2 microseconds of PTS rounding and rejects mean absolute RGB error above 12 per eye. These thresholds are for regression triage. The CSV includes the recorded query times, IMU coverage check through successful completion and the angular difference between sampled CurQ and per-frame TarQ. The screenshot callback verifies rendering completion only. This test does not independently measure sensor latency.
+
+## Sparse model inputs
+
+Open a COLMAP text directory containing cameras.txt, images.txt and points3D.txt. The viewer uses the original image IDs, inverse camera poses, RGB landmarks and camera model names. It does not infer elapsed time, project through distortion models or import binary COLMAP. Try `rimescope crates/rimescope-io/tests/colmap`.
+
+Standalone vertex-only PLY inputs support ASCII and both binary byte orders, floating-point XYZ and optional unsigned byte red, green and blue. Gaussian attributes select the separate splat reader. Partial Gaussian properties are rejected.
