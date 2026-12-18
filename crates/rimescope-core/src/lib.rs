@@ -1,6 +1,8 @@
 //! Data shared between importers and renderers.
+pub mod geometry;
 #[derive(Default)]
 pub struct Scene {
+    pub erp: geometry::Panorama,
     pub video_ns: Vec<i64>,
     pub preview: Vec<Vec<u8>>,
     pub clock: String,

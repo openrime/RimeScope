@@ -5,6 +5,67 @@ fn main() -> Result<()> {
         args.next()
             .context("usage: rimescope-cli INPUT [MEDIA_ROOT]")?,
     );
+    if path == std::path::Path::new("probe") {
+        let movie =
+            rimescope_io::movie::open(args.next().context("probe FILE [seconds...]")?.as_ref())?;
+        println!(
+            "tracks={:?} duration={} packets={}",
+            movie.video,
+            movie.duration,
+            movie.packets.len()
+        );
+        for a in args {
+            let start = a.to_string_lossy().parse::<f64>()?;
+            let mut decoder = rimescope_io::movie::Pair::start(&movie, start)?;
+            let mut prev = None;
+            for i in 0..3 {
+                let frames = decoder.read()?.context("end of video")?;
+                let t = frames[0].us;
+                anyhow::ensure!(
+                    prev.is_none_or(|p| p < t)
+                        && ((i > 0) || (t as f64 - start * 1e6).abs() < 100000.),
+                    "unexpected seek PTS {t}"
+                );
+                prev = Some(t);
+                println!(
+                    "{start}s +{i}: {:?}",
+                    frames
+                        .iter()
+                        .map(|p| (p.us, p.rgb.iter().map(|v| *v as u64).sum::<u64>()))
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+        return Ok(());
+    }
+    if path == std::path::Path::new("brand") {
+        println!(
+            "{}",
+            rimescope_io::tags::brand(args.next().context("brand FILE")?.as_ref())?
+        );
+        return Ok(());
+    }
+    if path == std::path::Path::new("map") {
+        let movie = rimescope_io::movie::open(
+            args.next()
+                .context("map FILE STREAM DATA LINK BASE OFFSETS")?
+                .as_ref(),
+        )?;
+        let mut next = || {
+            args.next()
+                .context("missing mapping argument")
+                .map(|v| v.to_string_lossy().into_owned())
+        };
+        let track = next()?.parse()?;
+        let m = rimescope_io::tags::Mapping {
+            data: next()?,
+            link: next()?.replace("-", ""),
+            base: next()?.replace("-", ""),
+            offsets: next()?,
+        };
+        println!("{}", rimescope_io::tags::summary(&movie, track, &m)?);
+        return Ok(());
+    }
     if path == std::path::Path::new("inspect") {
         return rimescope_io::media::inspect(args.next().context("inspect FILE")?.as_ref());
     }

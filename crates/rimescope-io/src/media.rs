@@ -138,34 +138,19 @@ fn nested_packet_and_short_data() {
 /// Decode a bounded short clip in presentation order, including reordered frames.
 /// The recording stores the preview only when explicitly requested.
 pub fn preview(scene: &mut rimescope_core::Scene, path: &Path) -> Result<()> {
-    let video_ns = crate::timing::audit(scene, path)?;
+    let n = scene.frames.len();
+    ensure!((1..=180).contains(&n), "expected 1..180 frames");
+    let movie = crate::movie::open(path)?;
+    let mut decoder =
+        crate::movie::Decoder::start(&movie.path, movie.video[0].0, 0., 480, 240, Some(n + 1))?;
     let mut pictures = Vec::new();
-    let count = scene.frames.len();
-    ensure!(
-        (1..=180).contains(&count),
-        "preview limited to 1..180 frames"
-    );
-    let mut child=Command::new("ffmpeg").args(["-nostdin","-v","error","-xerror","-i"]).arg(path)
- .args(["-map","0:v:0","-an","-fps_mode","passthrough","-vf","scale=480:240:force_original_aspect_ratio=decrease,pad=480:240:(ow-iw)/2:(oh-ih)/2,setsar=1","-frames:v",&(count+1).to_string(),"-pix_fmt","rgb24","-f","rawvideo","pipe:1"])
- .stdout(Stdio::piped()).spawn().context("FFmpeg 5.1+ with the source decoder required")?;
-    let read = (|| -> Result<()> {
-        let mut pipe = child.stdout.take().context("ffmpeg stdout")?;
-        for frame in &scene.frames {
-            let mut rgb = vec![0; 480 * 240 * 3];
-            pipe.read_exact(&mut rgb)
-                .with_context(|| format!("missing picture at frame {}", frame.index))?;
-            pictures.push(rgb);
-        }
-        ensure!(pipe.read(&mut [0])? == 0, "extra frames in video");
-        Ok(())
-    })();
-    if read.is_err() {
-        let _ = child.kill();
+    let mut pts = vec![];
+    while let Some(p) = decoder.next_picture()? {
+        pictures.push(p.rgb);
+        pts.push(p.us);
     }
-    let status = child.wait()?;
-    read?;
-    ensure!(status.success(), "ffmpeg decode failed");
-    scene.video_ns = video_ns;
+    let ns = crate::timing::check(scene, &pts, 1, 1_000_000)?;
+    scene.video_ns = ns;
     scene.preview = pictures;
     Ok(())
 }

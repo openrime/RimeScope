@@ -26,4 +26,20 @@ Run `cargo test --locked --workspace` to check the readers and data model.
 
 Run `rimescope-cli BUNDLE MEDIA_ROOT` before playback. This verifies the media digest and uses ffprobe to inspect decoded presentation timestamps, including B frames. With a source clock the audit matches each TUM pose to an exact eye-0 timestamp. It subtracts each clock's first timestamp and rejects relative drift over 1 ms, duplicate or decreasing timestamps, and picture-count discrepancies. This is a short ERP export consistency check. A constant shift or the wrong image at an otherwise valid timestamp requires separate content checks. No IMU or camera offsets are reapplied.
 
-Select the **video** timeline for elapsed-time playback. The **timing** plots show eye-1, IMU center, CurQ center and TarQ key relative to eye-0 in microseconds, plus relative video drift. Legacy recordings use display order only and omit source-clock plots. The CLI probes video only with a media root. Desktop preview currently incurs a second decode for RGB generation.
+Select the **video** timeline for elapsed-time playback. The **timing** plots show eye-1, IMU center, CurQ center and TarQ key relative to eye-0 in microseconds, plus relative video drift. Legacy recordings use display order only and omit source-clock plots. The CLI probes video only with a media root. Desktop preview takes microsecond display timestamps and RGB from one FFmpeg decode per stream. The standalone CLI probes the original rational time base, so their rounding can differ by one microsecond.
+
+## Video and telemetry
+
+Use FFmpeg and ffprobe 5.1+ on PATH. Open a trusted local file with `rimescope video FILE` for indexed playback of the first one or two video streams. Each stream has a persistent decoder and a bounded preview queue. Seeking restarts decoding at the requested time. Two streams are expected to be synchronized to within 5 ms. A preview is 512 square with aspect-preserving padding. No audio is played. Opening large files may take time to index metadata.
+
+Use Play, Pause, Next frame or Seek. Select a gpmd stream and click a field to see its raw samples. The inspector accepts four case-sensitive field names, also available as `rimescope video FILE DATA LINK BASE OFFSETS`. For a clock in the data group leave Link blank (CLI dash). Otherwise Link names a sibling field whose text matches Data within the same device and packet. Leave Base blank for absolute timestamps. The scalar time columns must be integers in the same units. Analyze track reports the raw tick distribution. Missing and ambiguous fields are reported separately from decoded samples. Identify camera runs the independent telemetry-parser reader on demand.
+
+CLI checks:
+
+- `rimescope-cli probe FILE 0 4 1` checks three frames at each seek.
+- `rimescope-cli map FILE STREAM DATA LINK BASE OFFSETS` analyzes a numeric stream index.
+- `rimescope-cli brand FILE` reports the detected device and normalized IMU counts.
+
+## Panoramic predictions
+
+Use `rimescope --keys --media-root ROOT BUNDLE` with an optional geometry/erp.json sidecar in the bundle. Version 1 uses model Equirectangular, readout_us zero, world_axes_right_down_forward (three orthonormal world vectors) and keys (absolute frame and world center). Keyframes must correspond to exact trajectory timestamps. Omit --keys for full playback. The preview/predicted points are unfiltered landmark projections with no occlusion test. Frames without an explicit camera have no predictions. The core also provides pinhole, unified Mei and Kannala-Brandt projections for calibrated rays. These models are not automatically assigned to raw video tracks.

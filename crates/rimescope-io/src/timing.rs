@@ -41,7 +41,11 @@ pub fn audit(scene: &Scene, video: &Path) -> Result<Vec<i64>> {
         .iter()
         .map(|v| v["pts"].as_i64().context("missing decoded PTS"))
         .collect::<Result<Vec<_>>>()?;
-    let video_ns = relative_ns(&pts, num.parse()?, den.parse()?)?;
+    check(scene, &pts, num.parse()?, den.parse()?)
+}
+pub(crate) fn check(scene: &Scene, pts: &[i64], num: i32, den: i32) -> Result<Vec<i64>> {
+    let count = scene.frames.len();
+    let video_ns = relative_ns(pts, num, den)?;
     ensure!(
         video_ns.len() == count,
         "{} pictures for {count} diagnostics",

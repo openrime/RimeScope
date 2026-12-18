@@ -77,6 +77,24 @@ fn log(rec: &rr::RecordingStream, scene: &Scene) -> Result<()> {
         if let Some(rgb) = scene.preview.get(idx) {
             rec.log("preview", &rr::Image::from_rgb24(rgb.clone(), [480, 240]))?;
         }
+        if !scene.erp.centers.is_empty() {
+            let points = scene.erp.pixels(f.index, &scene.landmarks);
+            rec.log(
+                "preview/predicted",
+                &rr::Points2D::new(points)
+                    .with_colors([rr::Color::from_rgb(40, 245, 210)])
+                    .with_radii([rr::Radius::new_ui_points(1.1)]),
+            )?;
+            if let Some(c) = scene.erp.centers.get(&f.index) {
+                rec.log(
+                    "world/erp_center",
+                    &rr::Points3D::new([c.map(|x| x as f32)])
+                        .with_colors([rr::Color::from_rgb(40, 245, 210)]),
+                )?;
+            } else {
+                rec.log("world/erp_center", &rr::Clear::flat())?;
+            }
+        }
         for (name, v) in &f.metrics {
             rec.log(format!("metrics/{name}"), &rr::Scalars::new([*v]))?;
         }

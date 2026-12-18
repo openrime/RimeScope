@@ -1,6 +1,8 @@
+mod player;
 use anyhow::{Context, Result};
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
+    let keys = args.next_if(|v| v == "--keys").is_some();
     let root = if args.next_if(|v| v == "--media-root").is_some() {
         Some(args.next().context("missing trusted media root")?)
     } else {
@@ -10,10 +12,43 @@ fn main() -> Result<()> {
         args.next()
             .context("usage: rimescope [--media-root DIR] INPUT [NEW.rrd]")?,
     );
+    if path == std::path::Path::new("video") {
+        return player::run(
+            args.next().context("video FILE")?.as_ref(),
+            args.map(|v| v.to_string_lossy().into_owned()).collect(),
+        );
+    }
     let mut scene = rimescope_io::load(&path)?;
     if let Some(root) = root {
         let video = rimescope_io::verify_video(&path, root.as_ref())?;
         rimescope_io::media::preview(&mut scene, &video)?;
+    }
+    if keys {
+        anyhow::ensure!(
+            !scene.erp.centers.is_empty(),
+            "no ERP cameras in this bundle"
+        );
+        let mut keep = vec![];
+        scene.frames.retain(|f| {
+            let key = scene.erp.centers.contains_key(&f.index);
+            keep.push(key);
+            key
+        });
+        let mut i = 0;
+        scene.preview.retain(|_| {
+            i += 1;
+            keep[i - 1]
+        });
+        let mut j = 0;
+        scene.video_ns.retain(|_| {
+            j += 1;
+            keep[j - 1]
+        });
+        println!(
+            "ERP keys={} landmarks={}",
+            scene.frames.len(),
+            scene.landmarks.len()
+        );
     }
     let output = args.next().map(std::path::PathBuf::from);
     anyhow::ensure!(args.next().is_none(), "too many arguments");

@@ -214,6 +214,7 @@ pub fn load(path: &Path) -> Result<Scene> {
         scene.gaussians = Some(fs::read(path.join("gaussian/scene.ply"))?);
     }
     scene.frames = frames.into_values().collect();
+    read_panorama(path, &mut scene)?;
     Ok(scene)
 }
 
@@ -246,5 +247,58 @@ fn timestamp_precision_and_bad_rotation() -> Result<()> {
     fs::write(&p, "0 1 2 3 0 0 0 0\n")?;
     assert!(trajectory(&p).is_err());
     fs::remove_file(p)?;
+    Ok(())
+}
+pub mod movie;
+pub mod tags;
+fn read_panorama(path: &Path, scene: &mut Scene) -> Result<()> {
+    let file = path.join("geometry/erp.json");
+    if !file.try_exists()? {
+        return Ok(());
+    }
+    let j: serde_json::Value = serde_json::from_reader(File::open(file)?)?;
+    ensure!(
+        j["version"] == 1 && j["model"] == "Equirectangular" && j["readout_us"] == 0,
+        "expected global ERP camera v1"
+    );
+    let axes: [[f64; 3]; 3] = serde_json::from_value(j["world_axes_right_down_forward"].clone())?;
+    for i in 0..3 {
+        for k in 0..3 {
+            let dot = axes[i].iter().zip(axes[k]).map(|(a, b)| a * b).sum::<f64>();
+            ensure!(
+                (dot - if i == k { 1. } else { 0. }).abs() < 1e-5,
+                "invalid camera axes"
+            );
+        }
+    }
+    let [a, b, c] = axes;
+    ensure!(
+        (0..3)
+            .map(|i| c[i] * (a[(i + 1) % 3] * b[(i + 2) % 3] - a[(i + 2) % 3] * b[(i + 1) % 3]))
+            .sum::<f64>()
+            > 0.99999,
+        "reflected axes"
+    );
+    scene.erp.axes = axes;
+    for k in j["keys"].as_array().context("missing ERP keyframes")? {
+        let i = k["frame"].as_i64().context("frame ID")?;
+        let ns = scene
+            .frames
+            .iter()
+            .find(|f| f.index == i)
+            .and_then(|f| f.timing)
+            .and_then(|t| t[0].checked_mul(1000))
+            .context("missing source time")?;
+        ensure!(
+            scene.poses.binary_search_by_key(&ns, |p| p.ns).is_ok(),
+            "missing pose"
+        );
+        let center: [f64; 3] = serde_json::from_value(k["center"].clone())?;
+        ensure!(
+            scene.erp.centers.insert(i, center).is_none(),
+            "duplicate ERP keyframe"
+        );
+    }
+    ensure!(!scene.erp.centers.is_empty(), "empty camera track");
     Ok(())
 }
