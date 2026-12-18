@@ -1,0 +1,33 @@
+name: Core and import checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  headless:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustc --version
+      - run: cargo fmt --all --check
+      - run: cargo test --locked -p rimescope-core -p rimescope-io
+      - run: cargo build --locked -p rimescope-app --no-default-features --bin rimescope-cli
+      - name: Keep the CLI independent of the desktop
+        run: |
+          cargo tree --locked -p rimescope-app --no-default-features --prefix none -e normal > "$RUNNER_TEMP/cli.txt"
+          if grep -E '^(rerun|re_viewer|eframe|rimescope-rerun) ' "$RUNNER_TEMP/cli.txt"; then exit 1; fi
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: false
+      - shell: pwsh
+        run: |
+          ./check-public.ps1
+          $features = cargo tree --locked -e features -i re_viewer
+          if ($LASTEXITCODE -or ($features -match 're_viewer feature "analytics"')) { throw 'Check viewer features' }
+          cargo build --locked -p rimescope-app --bin rimescope

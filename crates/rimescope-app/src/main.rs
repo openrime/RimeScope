@@ -1,0 +1,124 @@
+mod graphs;
+mod lab;
+mod player;
+mod wipe;
+use anyhow::{Context, Result};
+fn main() -> Result<()> {
+    let mut args = std::env::args_os().skip(1).peekable();
+    if args.next_if(|a| a == "models").is_some() {
+        let a = std::path::PathBuf::from(args.next().context("models RUN_A RUN_B")?);
+        let b = std::path::PathBuf::from(args.next().context("missing second run")?);
+        anyhow::ensure!(args.next().is_none(), "unexpected argument");
+        let labels = rimescope_io::runner::compare_runs([&a, &b])?;
+        return rimescope_rerun::compare::models([a, b], labels);
+    }
+    if args.next_if(|a| a == "lab").is_some() {
+        return lab::show(args);
+    }
+    if args.next_if(|a| a == "compare").is_some() {
+        let research = args.next_if(|v| v == "--research").is_some();
+        let wipe = args.next_if(|v| v == "--wipe").is_some();
+        let mut path = || {
+            args.next()
+                .map(std::path::PathBuf::from)
+                .context("compare ROOT A B [X Y]")
+        };
+        let root = path()?;
+        let a = path()?;
+        let b = path()?;
+        let crop = match (args.next(), args.next(), args.next()) {
+            (None, None, None) => None,
+            (Some(x), Some(y), None) => {
+                Some([x.to_string_lossy().parse()?, y.to_string_lossy().parse()?])
+            }
+            _ => anyhow::bail!("compare ROOT A B [X Y]"),
+        };
+        let (scenes, models) = rimescope_io::compare::pair([&a, &b], &root, crop, research)?;
+        if wipe {
+            return wipe::show(scenes, models, crop, rimescope_io::compare::identity(&a)?.0);
+        }
+        return rimescope_rerun::compare::show(&a, scenes, crop, models);
+    }
+    let geometry = args.next_if(|a| a == "geometry").is_some();
+    let keys = args.next_if(|v| v == "--keys").is_some();
+    let root = if args.next_if(|v| v == "--media-root").is_some() {
+        Some(args.next().context("missing trusted media root")?)
+    } else {
+        None
+    };
+    let types = ["rimv", "lrp", "insv", "osv", "mp4", "mov"];
+    let path = if let Some(file) = args.next() {
+        std::path::PathBuf::from(file)
+    } else if let Some(file) = rfd::FileDialog::new()
+        .add_filter("Camera recording", &types)
+        .add_filter("Rerun recording", &["rrd"])
+        .pick_file()
+    {
+        file
+    } else {
+        return Ok(());
+    };
+    if path
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("rrd"))
+    {
+        return rimescope_rerun::window::reopen(&path);
+    }
+    if path.is_file()
+        && path
+            .extension()
+            .is_some_and(|x| types.iter().any(|t| x.eq_ignore_ascii_case(t)))
+    {
+        return player::run(&path, vec![]);
+    }
+    if path == std::path::Path::new("video") {
+        return player::run(
+            args.next().context("video FILE")?.as_ref(),
+            args.map(|v| v.to_string_lossy().into_owned()).collect(),
+        );
+    }
+    let mut scene = rimescope_io::load(&path)?;
+    if geometry {
+        let v = rimescope_io::replay::replay(&path, &scene)?;
+        let out = args.next().map(std::path::PathBuf::from);
+        anyhow::ensure!(
+            args.next().is_none() && root.is_none(),
+            "geometry [--keys] BUNDLE [NEW.rrd]"
+        );
+        return rimescope_rerun::geometry::view(&path, &scene, v, keys, out.as_deref());
+    }
+    if let Some(root) = root {
+        let video = rimescope_io::verify_video(&path, root.as_ref())?;
+        rimescope_io::media::preview(&mut scene, &video)?;
+    }
+    if keys {
+        anyhow::ensure!(
+            !scene.erp.centers.is_empty(),
+            "no ERP cameras in this bundle"
+        );
+        let mut keep = vec![];
+        scene.frames.retain(|f| {
+            let key = scene.erp.centers.contains_key(&f.index);
+            keep.push(key);
+            key
+        });
+        let mut i = 0;
+        scene.preview.retain(|_| {
+            i += 1;
+            keep[i - 1]
+        });
+        let mut j = 0;
+        scene.video_ns.retain(|_| {
+            j += 1;
+            keep[j - 1]
+        });
+        println!(
+            "ERP keys={} landmarks={}",
+            scene.frames.len(),
+            scene.landmarks.len()
+        );
+    }
+    let output = args.next().map(std::path::PathBuf::from);
+    anyhow::ensure!(args.next().is_none(), "too many arguments");
+    rimescope_rerun::view(&path, &scene, output.as_deref())
+}

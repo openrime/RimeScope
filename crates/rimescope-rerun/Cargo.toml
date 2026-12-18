@@ -1,0 +1,17 @@
+[package]
+name = "rimescope-rerun"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+[dependencies]
+rimescope-core = {path="../rimescope-core"}
+rerun = {version="=0.47.0",default-features=false,features=["sdk","native_viewer"]}
+re_viewer={version="=0.47.0",default-features=false,features=["default_web"]}
+anyhow.workspace = true
+re_build_info = "=0.47.0"
+re_log_channel = "=0.47.0"
+tokio = {version="1",features=["rt-multi-thread"]}
+eframe = {version="=0.38.1", default-features=false, features=["wgpu"]}
+resvg = {version="=0.50.0", default-features=false}
+re_log_encoding="=0.47.0"

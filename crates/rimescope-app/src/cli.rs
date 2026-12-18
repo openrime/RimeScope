@@ -1,0 +1,206 @@
+use anyhow::{Context, Result};
+fn main() -> Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    let path = std::path::PathBuf::from(
+        args.next()
+            .context("usage: rimescope-cli INPUT [MEDIA_ROOT]")?,
+    );
+    if path == std::path::Path::new("evaluate") {
+        let a = rimescope_io::load(args.next().context("reference")?.as_ref())?;
+        let b = rimescope_io::load(args.next().context("candidate")?.as_ref())?;
+        anyhow::ensure!(a.clock == b.clock, "clock mismatch");
+        let report = rimescope_io::evaluation::trajectory(&a.poses, &b.poses)?;
+        println!("{report}");
+        if let Some(out) = args.next() {
+            std::io::Write::write_all(
+                &mut std::fs::File::create_new(out)?,
+                report.to_string().as_bytes(),
+            )?;
+        }
+        return Ok(());
+    }
+    if path == std::path::Path::new("run") {
+        let mut next = || {
+            args.next()
+                .map(std::path::PathBuf::from)
+                .context("run IMAGES NEW_DIR COLMAP [BRUSH STEPS RESOLUTION]")
+        };
+        let images = next()?;
+        let output = next()?;
+        let colmap = next()?;
+        let brush = args.next().map(std::path::PathBuf::from);
+        let (steps, resolution) = if brush.is_some() {
+            (
+                args.next().context("steps")?.to_string_lossy().parse()?,
+                args.next()
+                    .context("resolution")?
+                    .to_string_lossy()
+                    .parse()?,
+            )
+        } else {
+            (1, 512)
+        };
+        anyhow::ensure!(args.next().is_none(), "extra arguments");
+        let job = rimescope_io::runner::Job {
+            images,
+            output,
+            colmap,
+            brush,
+            steps,
+            resolution,
+            quality: "low".into(),
+        };
+        let out = job.run(&std::sync::atomic::AtomicBool::new(false), |s| {
+            println!("{s}")
+        })?;
+        println!("Ready {}", out.display());
+        return Ok(());
+    }
+    if path == std::path::Path::new("score") {
+        let a: Vec<_> = args.map(std::path::PathBuf::from).collect();
+        anyhow::ensure!(a.len() == 8, "score ROOT A B X Y FIRST LAST NEW_JSON");
+        let crop = [
+            a[3].to_string_lossy().parse()?,
+            a[4].to_string_lossy().parse()?,
+        ];
+        let (pair, models) = rimescope_io::compare::pair([&a[1], &a[2]], &a[0], Some(crop), true)?;
+        let score = rimescope_io::metrics::report(
+            &pair,
+            &models,
+            crop,
+            a[5].to_string_lossy().parse()?,
+            a[6].to_string_lossy().parse()?,
+        )?;
+        std::fs::File::create_new(&a[7])
+            .and_then(|mut f| std::io::Write::write_all(&mut f, score.to_string().as_bytes()))?;
+        return Ok(());
+    }
+    if path == std::path::Path::new("recover") {
+        let movie =
+            rimescope_io::movie::open(args.next().context("recover FILE AFTER_US")?.as_ref())?;
+        let t = args
+            .next()
+            .context("expected microseconds")?
+            .to_string_lossy()
+            .parse::<i64>()?;
+        let (_, pictures) = rimescope_io::movie::Pair::recover(&movie, t, None)?;
+        println!(
+            "recovered display PTS (us) {:?}",
+            pictures.iter().map(|p| p.us).collect::<Vec<_>>()
+        );
+        return Ok(());
+    }
+    if path == std::path::Path::new("decode") {
+        let movie = rimescope_io::movie::open(args.next().context("decode FILE")?.as_ref())?;
+        let mut pair = rimescope_io::movie::Pair::start(&movie, 0.)?;
+        let mut white = None;
+        let mut count = 0;
+        let mut last = None;
+        while let Some(f) = pair.read()? {
+            anyhow::ensure!(last.is_none_or(|v| v < f[0].us), "non-increasing PTS");
+            if f.iter().all(|p| p.near_white()) {
+                white.get_or_insert(f[0].us);
+            } else if let Some(begin) = white.take() {
+                println!("near-white [{begin}, {}) us", f[0].us);
+            }
+            last = Some(f[0].us);
+            count += 1;
+        }
+        anyhow::ensure!(
+            last.is_some_and(|t| t.abs_diff(movie.last_us) <= 5000),
+            "last picture {last:?} vs indexed {}",
+            movie.last_us
+        );
+        if let Some(begin) = white {
+            println!("near-white from {begin} us to EOF")
+        }
+        println!(
+            "{count} frames, last={last:?}, shortened={}",
+            movie.short_tail
+        );
+        return Ok(());
+    }
+    if path == std::path::Path::new("probe") {
+        let movie =
+            rimescope_io::movie::open(args.next().context("probe FILE [seconds...]")?.as_ref())?;
+        println!(
+            "tracks={:?} duration={} packets={}",
+            movie.video,
+            movie.duration,
+            movie.packets.len()
+        );
+        for a in args {
+            let start = a.to_string_lossy().parse::<f64>()?;
+            let mut decoder = rimescope_io::movie::Pair::start(&movie, start)?;
+            let mut prev = None;
+            for i in 0..3 {
+                let frames = decoder.read()?.context("end of video")?;
+                let t = frames[0].us;
+                anyhow::ensure!(
+                    prev.is_none_or(|p| p < t)
+                        && ((i > 0) || (t as f64 - start * 1e6).abs() < 100000.),
+                    "unexpected seek PTS {t}"
+                );
+                prev = Some(t);
+                println!(
+                    "{start}s +{i}: {:?}",
+                    frames
+                        .iter()
+                        .map(|p| (p.us, p.rgb.iter().map(|v| *v as u64).sum::<u64>()))
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+        return Ok(());
+    }
+    if path == std::path::Path::new("brand") {
+        println!(
+            "{}",
+            rimescope_io::tags::brand(args.next().context("brand FILE")?.as_ref())?
+        );
+        return Ok(());
+    }
+    if path == std::path::Path::new("map") {
+        let movie = rimescope_io::movie::open(
+            args.next()
+                .context("map FILE STREAM DATA LINK BASE OFFSETS")?
+                .as_ref(),
+        )?;
+        let mut next = || {
+            args.next()
+                .context("missing mapping argument")
+                .map(|v| v.to_string_lossy().into_owned())
+        };
+        let track = next()?.parse()?;
+        let m = rimescope_io::tags::Mapping {
+            data: next()?,
+            link: next()?.replace("-", ""),
+            base: next()?.replace("-", ""),
+            offsets: next()?,
+        };
+        println!("{}", rimescope_io::tags::summary(&movie, track, &m)?);
+        return Ok(());
+    }
+    if path == std::path::Path::new("inspect") {
+        return rimescope_io::media::inspect(args.next().context("inspect FILE")?.as_ref());
+    }
+    let s = rimescope_io::load(&path)?;
+    if !s.observations.is_empty() {
+        println!("residuals={}", rimescope_io::metrics::errors(&s));
+    }
+    if let Some(root) = args.next() {
+        let video = rimescope_io::verify_video(&path, root.as_ref())?;
+        rimescope_io::timing::audit(&s, &video)?;
+    }
+    println!(
+        "clock={} images={} frames={} candidates={} poses={} landmarks={} model_bytes={}",
+        s.clock,
+        s.cameras.len(),
+        s.frames.len(),
+        s.frames.iter().map(|f| f.views.len()).sum::<usize>(),
+        s.poses.len(),
+        s.landmarks.len(),
+        s.gaussians.as_ref().map_or(0, Vec::len)
+    );
+    Ok(())
+}

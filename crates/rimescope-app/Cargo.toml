@@ -1,0 +1,24 @@
+[package]
+name = "rimescope-app"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+[dependencies]
+rfd={version="=0.17.2",optional=true}
+image={version="=0.25.10",optional=true,default-features=false,features=["jpeg"]}
+eframe={version="=0.38.1",optional=true,default-features=false,features=["wgpu","default_fonts","x11","wayland"]}
+rimescope-core={path="../rimescope-core"}
+rimescope-io = {path="../rimescope-io"}
+rimescope-rerun = {path="../rimescope-rerun",optional=true}
+anyhow.workspace = true
+[features]
+default = ["gui"]
+gui = ["dep:rfd","dep:image","dep:rimescope-rerun","dep:eframe"]
+[[bin]]
+name = "rimescope"
+path = "src/main.rs"
+required-features = ["gui"]
+[[bin]]
+name = "rimescope-cli"
+path = "src/cli.rs"
