@@ -293,7 +293,10 @@ pub fn view(
 fn configure(rec: &rr::RecordingStream, s: &Scene) -> Result<()> {
     use rr::external::{
         re_log_msg::LogMsg,
-        re_sdk_types::blueprint::{archetypes::EyeControls3D, components::Eye3DKind},
+        re_sdk_types::blueprint::{
+            archetypes::{EyeControls3D, LineGrid3D},
+            components::Eye3DKind,
+        },
     };
     let (blueprint, paths) = layout();
     let (tmp, buf) = rr::RecordingStreamBuilder::new(APP).memory()?;
@@ -316,7 +319,16 @@ fn configure(rec: &rr::RecordingStream, s: &Scene) -> Result<()> {
         .context("no ERP midpoint")?;
     let look: [f32; 3] = std::array::from_fn(|i| (pos[i] + s.erp.axes[2][i]) as f32);
     camera.set_time_sequence("blueprint", 0);
+    let (up, level) = reference_plane(s.erp.axes[1], s.erp.centers.values().copied())?;
     for (model_path, entity) in paths {
+        let slam = entity.starts_with("/slam/");
+        camera.log(
+            format!("{model_path}/LineGrid3D"),
+            &LineGrid3D::new()
+                .with_visible(slam)
+                .with_spacing(1.0f32)
+                .with_plane(rr::components::Plane3D::new(up, level)),
+        )?;
         camera.log(
             format!("{model_path}/EyeControls3D"),
             &EyeControls3D::new()
@@ -343,4 +355,27 @@ fn unwrap_boundary_preserves_pitch() {
     let mut a = [[179., 10., -179.], [-179., 11., 179.]];
     unwrap_angles(&mut a);
     assert_eq!(a[1], [181., 11., -181.]);
+}
+
+// The ERP down vector is -world_up. Elevation is illustrative, not a survey.
+fn reference_plane(
+    down: [f64; 3],
+    centers: impl Iterator<Item = [f64; 3]>,
+) -> Result<([f32; 3], f32)> {
+    let n = down[0].hypot(down[1]).hypot(down[2]);
+    ensure!(n.is_finite() && n > 1e-8, "invalid gravity axis");
+    let up = down.map(|v| -v / n);
+    let lowest = centers
+        .map(|c| up[0] * c[0] + up[1] * c[1] + up[2] * c[2])
+        .reduce(f64::min)
+        .context("no cameras")?;
+    Ok((up.map(|v| v as f32), (lowest - 1.) as f32))
+}
+#[test]
+fn grid_is_horizontal_below_tilted_camera_path() -> Result<()> {
+    let (up, d) = reference_plane([0., 4., 3.], [[0., 0., 0.], [1., 0.8, 0.6]].into_iter())?;
+    assert_eq!(up, [0., -0.8, -0.6]);
+    assert!((d + 2.).abs() < 1e-6);
+    assert!((up[1] * 0.6 - up[2] * 0.8).abs() < 1e-6);
+    Ok(())
 }

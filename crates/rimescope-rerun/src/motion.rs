@@ -136,11 +136,7 @@ impl Playback {
             )
         }
         let top = [forward, right, down];
-        let oblique = [
-            forward,
-            add(right.map(|x| x * 0.6), down, -0.8),
-            add(down.map(|x| x * 0.6), right, 0.8),
-        ];
+        let oblique = oblique_axes(axes);
         // Virtual RDF viewpoints, independent of the physical fisheye intrinsics.
         for path in ["slam/top", "slam/oblique", "slam/follow", "model/camera"] {
             rec.log_static(
@@ -260,4 +256,28 @@ fn display_only_interpolates_short_bracketed_gaps() {
     for us in [-1, 300000, 400001] {
         assert!(sample(&k, us).is_none());
     }
+}
+
+// RDF camera on the right of the path, looking down and left.
+// Both the view ray and screen-down axis must point partly along gravity.
+fn oblique_axes([right, down, forward]: Axes) -> Axes {
+    [
+        forward,
+        add(right.map(|x| x * 0.6), down, 0.8),
+        add(down.map(|x| x * 0.6), right, -0.8),
+    ]
+}
+
+#[test]
+fn oblique_is_upright_and_looks_towards_ground() {
+    let [x, y, z] = oblique_axes([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
+    assert!(y[1] > 0. && z[1] > 0.);
+    assert_eq!(
+        [
+            x[1] * y[2] - x[2] * y[1],
+            x[2] * y[0] - x[0] * y[2],
+            x[0] * y[1] - x[1] * y[0]
+        ],
+        z
+    );
 }
