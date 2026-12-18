@@ -43,3 +43,11 @@ CLI checks:
 ## Panoramic predictions
 
 Use `rimescope --keys --media-root ROOT BUNDLE` with an optional geometry/erp.json sidecar in the bundle. Version 1 uses model Equirectangular, readout_us zero, world_axes_right_down_forward (three orthonormal world vectors) and keys (absolute frame and world center). Keyframes must correspond to exact trajectory timestamps. Omit --keys for full playback. The preview/predicted points are unfiltered landmark projections with no occlusion test. Frames without an explicit camera have no predictions. The core also provides pinhole, unified Mei and Kannala-Brandt projections for calibrated rays. These models are not automatically assigned to raw video tracks.
+
+## Geometry workspace
+
+Open a trusted local bundle with `rimescope geometry --keys BUNDLE` for camera keyframes or `rimescope geometry BUNDLE` for all pictures. Append a new RRD path to save the recording. The original bundle command still exposes detailed diagnostics. Use the video timeline for sensor plots. A live SDK viewer may open at the end of a recording, in which case scrub back to zero.
+
+A version 1 replay extension has JPEG sequences replay/front, replay/rear (640 square) and replay/erp (1280 by 640) numbered 0000.jpg onwards in diagnostic order. The replay/sensors.json object carries source identity, version, gyro_dps_accel_mps2 rows [microseconds, angular velocity xyz, acceleration xyz], current_wxyz rows [microseconds, quaternion] and frames with frame, target_wxyz and exposure_ms. The first query timestamp in each channel defines video zero. Correction is the shortest angular distance between the normalized target and current pose interpolated at the frame query. The plots use ZYX Euler angles. Predicted points and camera markers clear between explicit camera keys. The model is static with a freely navigable initial view at the midpoint of the trajectory.
+
+For video files without gpmd, the video command automatically requests normalized gyro and acceleration from telemetry-parser. Insta360 shutter samples use milliseconds on both graph axes. Negative timestamps are preserved. The UI displays a four-second window around the current display time.

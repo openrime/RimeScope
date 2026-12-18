@@ -315,6 +315,7 @@ impl eframe::App for Player {
                     self.us as f64 / 1e6
                 };
                 let w = (ui.available_width() - 260.).max(100.);
+                ui.spacing_mut().slider_width = w;
                 let r = ui.add_sized(
                     [w, 24.],
                     egui::Slider::new(&mut t, 0.0..=self.movie.duration)
@@ -409,7 +410,10 @@ pub fn run(path: &Path, config: Vec<String>) -> Result<()> {
     eframe::run_native(
         "RimeScope | Video and telemetry",
         options,
-        Box::new(move |_| Ok(Box::new(p))),
+        Box::new(move |cc| {
+            cc.egui_ctx.set_theme(egui::Theme::Dark);
+            Ok(Box::new(p))
+        }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
     .context("native viewer")

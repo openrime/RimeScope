@@ -122,3 +122,4 @@ pub fn view(scene: &Scene, output: Option<&std::path::Path>) -> Result<()> {
     let token = re_viewer::MainThreadToken::i_promise_i_am_on_the_main_thread();
     rr::native_viewer::show(token, storage.take()).map_err(|e| anyhow::anyhow!("{e}"))
 }
+pub mod geometry;

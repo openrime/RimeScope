@@ -3,6 +3,7 @@ mod player;
 use anyhow::{Context, Result};
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
+    let geometry = args.next_if(|a| a == "geometry").is_some();
     let keys = args.next_if(|v| v == "--keys").is_some();
     let root = if args.next_if(|v| v == "--media-root").is_some() {
         Some(args.next().context("missing trusted media root")?)
@@ -20,6 +21,15 @@ fn main() -> Result<()> {
         );
     }
     let mut scene = rimescope_io::load(&path)?;
+    if geometry {
+        let v = rimescope_io::replay::replay(&path, &scene)?;
+        let out = args.next().map(std::path::PathBuf::from);
+        anyhow::ensure!(
+            args.next().is_none() && root.is_none(),
+            "geometry [--keys] BUNDLE [NEW.rrd]"
+        );
+        return rimescope_rerun::geometry::view(&scene, v, keys, out.as_deref());
+    }
     if let Some(root) = root {
         let video = rimescope_io::verify_video(&path, root.as_ref())?;
         rimescope_io::media::preview(&mut scene, &video)?;

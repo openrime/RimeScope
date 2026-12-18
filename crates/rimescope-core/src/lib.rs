@@ -43,3 +43,4 @@ fn time_mapping_preserves_irregularity() {
     assert_eq!(sample_times(0, &[0], 2), None);
     assert_eq!(sample_times(i64::MAX, &[1], 1), None);
 }
+pub mod signals;
