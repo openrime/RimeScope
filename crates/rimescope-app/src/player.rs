@@ -16,6 +16,7 @@ use std::{
 };
 type Batch = Vec<Picture>;
 struct Player {
+    graphs: Option<crate::graphs::Graphs>,
     movie: Arc<Movie>,
     file: File,
     rx: Receiver<Result<Batch>>,
@@ -128,7 +129,11 @@ impl Player {
     }
     fn inspect(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.heading("Raw metadata");
+            ui.heading(if self.graphs.is_some() {
+                "Sensors"
+            } else {
+                "Raw metadata"
+            });
             let mut ids = std::collections::BTreeSet::new();
             for p in &self.movie.packets {
                 ids.insert(p.track);
@@ -136,13 +141,16 @@ impl Player {
             for i in ids {
                 ui.selectable_value(&mut self.track, i, format!("Stream {i}"));
             }
-            if ui.button("Identify camera").clicked() && self.job.is_none() {
+            if self.graphs.is_none() && ui.button("Identify camera").clicked() && self.job.is_none()
+            {
                 let path = self.movie.path.clone();
                 self.task(move || tags::brand(&path));
             }
         });
         if self.movie.packets.is_empty() {
-            ui.label("No gpmd packets");
+            if let Some(g) = &mut self.graphs {
+                g.draw(ui, self.us as f64 / 1000.);
+            }
             ui.label(&self.summary);
             return;
         }
@@ -371,6 +379,10 @@ pub fn run(path: &Path, config: Vec<String>) -> Result<()> {
         _ => anyhow::bail!("video FILE [DATA LINK BASE OFFSETS]"),
     };
     let mut p = Player {
+        graphs: movie
+            .packets
+            .is_empty()
+            .then(|| crate::graphs::Graphs::open(path.to_path_buf())),
         movie,
         file: File::open(path)?,
         rx: mpsc::channel().1,

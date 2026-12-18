@@ -302,3 +302,4 @@ fn read_panorama(path: &Path, scene: &mut Scene) -> Result<()> {
     ensure!(!scene.erp.centers.is_empty(), "empty camera track");
     Ok(())
 }
+pub mod sensors;

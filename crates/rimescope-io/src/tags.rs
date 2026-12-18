@@ -216,24 +216,7 @@ pub fn summary(movie: &Movie, track: usize, m: &Mapping) -> Result<String> {
     ))
 }
 pub fn brand(path: &Path) -> Result<String> {
-    let mut f = File::open(path)?;
-    let len = f.metadata()?.len();
-    let v = telemetry_parser::Input::from_stream(&mut f, len, path, |_| {}, Default::default())?;
-    Ok(format!(
-        "telemetry-parser: {} {:?}, packets={}   {}",
-        v.camera_type(),
-        v.camera_model(),
-        v.samples.as_ref().map_or(0, Vec::len),
-        match telemetry_parser::util::normalized_imu(&v, None) {
-            Ok(rows) => format!(
-                "Normalized IMU rows={} gyro={} accel={}",
-                rows.len(),
-                rows.iter().filter(|r| r.gyro.is_some()).count(),
-                rows.iter().filter(|r| r.accl.is_some()).count()
-            ),
-            Err(e) => format!("IMU unavailable: {e}"),
-        }
-    ))
+    Ok(crate::sensors::load(path)?.summary())
 }
 #[test]
 fn associated_times() -> Result<()> {
