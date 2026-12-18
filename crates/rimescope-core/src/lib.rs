@@ -1,0 +1,42 @@
+//! Data shared between importers and renderers.
+#[derive(Default)]
+pub struct Scene {
+    pub preview: Vec<Vec<u8>>,
+    pub clock: String,
+    pub poses: Vec<Pose>,
+    pub frames: Vec<Frame>,
+    pub gaussians: Option<Vec<u8>>,
+    pub landmarks: Vec<[f32; 3]>,
+}
+pub struct Pose {
+    pub ns: i64,
+    pub position: [f32; 3],
+    pub xyzw: [f32; 4],
+}
+pub struct Frame {
+    pub index: i64,
+    pub timing: Option<[i64; 5]>,
+    pub pair: Option<[i64; 2]>,
+    pub views: Vec<(i64, u8, f64)>,
+    pub metrics: Vec<(String, f64)>,
+}
+
+pub fn sample_times(base: i64, offsets: &[i64], count: usize) -> Option<Vec<i64>> {
+    if offsets.len() != count {
+        return None;
+    }
+    offsets
+        .iter()
+        .map(|offset| base.checked_add(*offset))
+        .collect()
+}
+
+#[test]
+fn time_mapping_preserves_irregularity() {
+    assert_eq!(
+        sample_times(5, &[0, 995, 1991], 3),
+        Some(vec![5, 1000, 1996])
+    );
+    assert_eq!(sample_times(0, &[0], 2), None);
+    assert_eq!(sample_times(i64::MAX, &[1], 1), None);
+}

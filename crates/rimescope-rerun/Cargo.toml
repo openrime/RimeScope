@@ -1,0 +1,11 @@
+[package]
+name = "rimescope-rerun"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+[dependencies]
+rimescope-core = {path="../rimescope-core"}
+rerun = {version="=0.47.0",default-features=false,features=["sdk","native_viewer"]}
+re_viewer="=0.47.0"
+anyhow.workspace = true
