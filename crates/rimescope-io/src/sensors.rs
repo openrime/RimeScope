@@ -369,6 +369,8 @@ fn clock_prefixed_device_and_damaged_tail() -> Result<()> {
         duration: 1.,
         short_tail: false,
         last_us: 0,
+        reordered: false,
+        keyframes: vec![],
         packets: vec![bad, packet],
     };
     let profile = serde_json::json!({"gyro":"RATE","bases_us":["ORIG"],"offsets_us":"DIFF","current":"POSE","target":"GOAL","gps9":"GPS9","exposure_seconds":"TIME"});

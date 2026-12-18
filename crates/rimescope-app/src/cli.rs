@@ -5,13 +5,34 @@ fn main() -> Result<()> {
         args.next()
             .context("usage: rimescope-cli INPUT [MEDIA_ROOT]")?,
     );
+    if path == std::path::Path::new("recover") {
+        let movie =
+            rimescope_io::movie::open(args.next().context("recover FILE AFTER_US")?.as_ref())?;
+        let t = args
+            .next()
+            .context("expected microseconds")?
+            .to_string_lossy()
+            .parse::<i64>()?;
+        let (_, pictures) = rimescope_io::movie::Pair::recover(&movie, t, None)?;
+        println!(
+            "recovered display PTS (us) {:?}",
+            pictures.iter().map(|p| p.us).collect::<Vec<_>>()
+        );
+        return Ok(());
+    }
     if path == std::path::Path::new("decode") {
         let movie = rimescope_io::movie::open(args.next().context("decode FILE")?.as_ref())?;
         let mut pair = rimescope_io::movie::Pair::start(&movie, 0.)?;
+        let mut white = None;
         let mut count = 0;
         let mut last = None;
         while let Some(f) = pair.read()? {
             anyhow::ensure!(last.is_none_or(|v| v < f[0].us), "non-increasing PTS");
+            if f.iter().all(|p| p.near_white()) {
+                white.get_or_insert(f[0].us);
+            } else if let Some(begin) = white.take() {
+                println!("near-white [{begin}, {}) us", f[0].us);
+            }
             last = Some(f[0].us);
             count += 1;
         }
@@ -20,6 +41,9 @@ fn main() -> Result<()> {
             "last picture {last:?} vs indexed {}",
             movie.last_us
         );
+        if let Some(begin) = white {
+            println!("near-white from {begin} us to EOF")
+        }
         println!(
             "{count} frames, last={last:?}, shortened={}",
             movie.short_tail

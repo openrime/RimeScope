@@ -17,7 +17,20 @@ use std::{
 #[path = "seek.rs"]
 mod seek;
 type Batch = Vec<Picture>;
+struct PlaybackAudit {
+    success: Arc<std::sync::atomic::AtomicBool>,
+    start: Instant,
+    first: Option<Instant>,
+    count: usize,
+    previous: i64,
+    stage: u8,
+}
 struct Player {
+    resume_us: Option<i64>,
+    playback: Option<PlaybackAudit>,
+    crop: Option<[usize; 2]>,
+    serial: Arc<std::sync::Mutex<()>>,
+    latest: Arc<std::sync::atomic::AtomicUsize>,
     audit: Option<seek::Audit>,
     graphs: crate::graphs::Graphs,
     raw: bool,
@@ -42,6 +55,14 @@ struct Player {
 }
 impl Player {
     fn jump(&mut self) {
+        self.seek_pair(None)
+    }
+    fn seek_pair(&mut self, recover_after: Option<i64>) {
+        self.resume_us = None;
+        let serial = self.serial.clone();
+        let latest = self.latest.clone();
+        let id = latest.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let crop = self.crop;
         let movie = self.movie.clone();
         let t = self.seek.min(self.movie.last_us.max(0) as f64 / 1e6);
         let (tx, rx) = mpsc::sync_channel(3);
@@ -52,7 +73,21 @@ impl Player {
         self.status = format!("Seeking {t:.3} s");
         thread::spawn(move || {
             let run = || -> Result<()> {
-                let mut pair = Pair::start(&movie, t)?;
+                let _guard = serial
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("decoder worker failed"))?;
+                if latest.load(std::sync::atomic::Ordering::Relaxed) != id {
+                    return Ok(());
+                }
+                let mut pair = if let Some(us) = recover_after {
+                    let (pair, batch) = Pair::recover(&movie, us, crop)?;
+                    if tx.send(Ok(batch)).is_err() {
+                        return Ok(());
+                    }
+                    pair
+                } else {
+                    Pair::region(&movie, t, crop)?
+                };
                 while let Some(batch) = pair.read()? {
                     if tx.send(Ok(batch)).is_err() {
                         break;
@@ -87,6 +122,13 @@ impl Player {
                 Ok(Ok(p)) => self.pending = Some(p),
                 Ok(Err(e)) => {
                     self.status = format!("{e:#}");
+                    let after = self.us.max((self.seek * 1e6).round() as i64);
+                    self.resume_us = self
+                        .movie
+                        .keyframes
+                        .iter()
+                        .copied()
+                        .find(|&k| k > after + 20 && k <= self.movie.last_us);
                     self.playing = false;
                     self.step = false;
                     return;
@@ -114,12 +156,53 @@ impl Player {
             ctx.request_repaint_after(delay);
             return;
         }
+        if let Some(a) = &mut self.playback {
+            let first = *a.first.get_or_insert_with(Instant::now);
+            if a.stage == 0 {
+                if t <= a.previous {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
+                }
+                a.previous = t;
+                a.count += 1;
+                if a.count == 90 {
+                    println!(
+                        "90 displayed textures, last_us={t}, fps={:.3}, first_upload_ms={}",
+                        89. / first.elapsed().as_secs_f64(),
+                        first.duration_since(a.start).as_millis()
+                    );
+                    self.playing = false;
+                    a.stage = 1;
+                }
+            } else if a.stage == 2 && t == a.previous {
+                a.stage = 3;
+            } else if a.stage == 4 && self.movie.pts_us.get(90) == Some(&t) {
+                println!("Crop PTS preserved, next picture at {t} us");
+                let success = a.success.clone();
+                let handle = ctx.clone();
+                ctx.request_screenshot(move |image| {
+                    success.store(
+                        !image.pixels().is_empty(),
+                        std::sync::atomic::Ordering::Release,
+                    );
+                    handle.send_viewport_cmd(egui::ViewportCommand::Close);
+                });
+                a.stage = 5;
+            } else if matches!(a.stage, 2 | 4) {
+                eprintln!("audit unexpected PTS {t} at stage {}", a.stage);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+        }
         self.us = t;
         self.step = false;
         self.status = format!(
             "Display PTS (us)  {:?}",
             batch.iter().map(|p| p.us).collect::<Vec<_>>()
         );
+        if batch.iter().all(Picture::near_white) {
+            self.status.push_str(" | Near-white decoded image");
+        }
         for (i, p) in batch.iter().enumerate() {
             let image = egui::ColorImage::from_rgb([512, 512], &p.rgb);
             if let Some(tex) = self.textures.get_mut(i) {
@@ -284,6 +367,24 @@ impl eframe::App for Player {
                 self.jump();
             }
         }
+        if let Some(a) = &mut self.playback {
+            ui.disable();
+            ui.ctx().request_repaint_after(Duration::from_millis(20));
+            if a.start.elapsed() > Duration::from_secs(90) {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            if a.stage == 1 {
+                a.stage = 2;
+                self.crop = Some([0, 0]);
+                self.seek = (self.us - 10).max(0) as f64 / 1e6;
+                self.jump()
+            } else if a.stage == 3 {
+                a.stage = 4;
+                self.step = true;
+                self.origin = None
+            }
+        }
         self.tick(ui.ctx());
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -311,6 +412,14 @@ impl eframe::App for Player {
                     self.movie.duration
                 ));
                 ui.colored_label(Color32::LIGHT_BLUE, &self.status);
+                if let Some(us) = self.resume_us
+                    && ui
+                        .button(format!("Find valid pair from {:.3} s", us as f64 / 1e6))
+                        .clicked()
+                {
+                    self.seek = us as f64 / 1e6;
+                    self.seek_pair(Some(us - 1))
+                }
                 if self.movie.short_tail {
                     ui.colored_label(
                         Color32::YELLOW,
@@ -348,6 +457,37 @@ impl eframe::App for Player {
                     self.jump()
                 }
             });
+            let bounds: [usize; 2] = std::array::from_fn(|i| {
+                self.movie
+                    .dimensions
+                    .iter()
+                    .map(|d| d[i])
+                    .min()
+                    .unwrap_or(0)
+            });
+            if self.audit.is_none() && !self.playing && bounds.iter().all(|v| *v >= 512) {
+                ui.horizontal(|ui| {
+                    let mut native = self.crop.is_some();
+                    let mut changed = ui.checkbox(&mut native, "Source crop · 512 px").changed();
+                    let mut xy = self.crop.unwrap_or(bounds.map(|v| (v - 512) / 2));
+                    if native {
+                        for i in 0..2 {
+                            changed |= ui
+                                .add(
+                                    egui::DragValue::new(&mut xy[i])
+                                        .range(0..=bounds[i] - 512)
+                                        .prefix(["X ", "Y "][i]),
+                                )
+                                .changed();
+                        }
+                    }
+                    if changed {
+                        self.crop = native.then_some(xy);
+                        self.seek = (self.us - 10).max(0) as f64 / 1e6;
+                        self.jump();
+                    }
+                });
+            }
             let n = self.movie.video.len();
             let size = (ui.available_width() / n as f32 - 12.)
                 .clamp(120., (ui.ctx().content_rect().height() * 0.41).max(140.));
@@ -369,15 +509,20 @@ impl eframe::App for Player {
     }
 }
 pub fn run(path: &Path, config: Vec<String>) -> Result<()> {
+    let begin = Instant::now();
+    let playback = config == ["--audit-playback"];
     let auditing = (1..=2).contains(&config.len()) && config[0] == "--audit-seeks";
-    let movie = Arc::new(rimescope_io::movie::open_indexed(path, auditing)?);
+    let movie = Arc::new(rimescope_io::movie::open_indexed(
+        path,
+        auditing || playback,
+    )?);
     let success = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let audit = auditing
         .then(|| seek::Audit::new(&movie, success.clone(), config.get(1).map(Path::new)))
         .transpose()?;
     let track = movie.packets.last().map_or(0, |p| p.track);
     let map = match config.as_slice() {
-        [_] | [_, _] if auditing => Mapping::default(),
+        [_] | [_, _] if auditing || playback => Mapping::default(),
         [] => Mapping::default(),
         [data, link, base, offsets] => Mapping {
             data: data.clone(),
@@ -396,16 +541,28 @@ pub fn run(path: &Path, config: Vec<String>) -> Result<()> {
         _ => anyhow::bail!("video FILE [DATA LINK BASE OFFSETS]"),
     };
     let mut p = Player {
+        resume_us: None,
+        playback: playback.then(|| PlaybackAudit {
+            success: success.clone(),
+            start: begin,
+            first: None,
+            count: 0,
+            previous: i64::MIN,
+            stage: 0,
+        }),
+        crop: None,
+        serial: Default::default(),
+        latest: Default::default(),
         audit,
         graphs: crate::graphs::Graphs::open(movie.clone()),
-        raw: !movie.packets.is_empty() && !config.is_empty(),
+        raw: !playback && !movie.packets.is_empty() && !config.is_empty(),
         streams: movie.packets.iter().map(|p| p.track).collect(),
         movie,
         file: File::open(path)?,
         rx: mpsc::channel().1,
         pending: None,
         textures: vec![],
-        playing: false,
+        playing: playback,
         step: true,
         origin: None,
         us: 0,
@@ -439,8 +596,8 @@ pub fn run(path: &Path, config: Vec<String>) -> Result<()> {
     .map_err(|e| anyhow::anyhow!("{e}"))
     .context("native viewer")?;
     anyhow::ensure!(
-        !auditing || success.load(std::sync::atomic::Ordering::Acquire),
-        "incomplete seek audit"
+        !(auditing || playback) || success.load(std::sync::atomic::Ordering::Acquire),
+        "incomplete playback or seek audit"
     );
     Ok(())
 }

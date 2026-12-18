@@ -17,6 +17,8 @@ pub struct Movie {
     pub duration: f64,
     pub short_tail: bool,
     pub last_us: i64,
+    pub keyframes: Vec<i64>,
+    pub reordered: bool,
 }
 #[derive(Clone, Debug)]
 pub struct Packet {
@@ -28,25 +30,85 @@ pub struct Packet {
 fn val<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     line.split('|').find_map(|s| s.strip_prefix(name))
 }
+fn check_runtime(version: &str, decoders: &str, required: &[&str]) -> Result<()> {
+    let tag = version
+        .split_whitespace()
+        .nth(2)
+        .context("missing FFmpeg version")?;
+    if let Some((major, minor)) = tag.trim_start_matches('n').split_once('.')
+        && let Ok(major) = major.parse::<u32>()
+    {
+        let minor = minor
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .parse::<u32>()
+            .unwrap_or(0);
+        ensure!(
+            (major, minor) >= (5, 1),
+            "FFmpeg 5.1+ required, found {tag}"
+        );
+    }
+    for codec in required {
+        ensure!(
+            decoders
+                .lines()
+                .any(|l| l.split_whitespace().nth(1) == Some(codec)),
+            "FFmpeg is missing a {codec} decoder. Install a build with {codec} support."
+        );
+    }
+    Ok(())
+}
+fn runtime(data: &serde_json::Value) -> Result<()> {
+    let codecs = data["streams"]
+        .as_array()
+        .context("missing streams")?
+        .iter()
+        .filter(|s| s["codec_type"] == "video")
+        .take(2)
+        .filter_map(|s| s["codec_name"].as_str())
+        .filter(|s| matches!(*s, "hevc" | "h264"))
+        .collect::<Vec<_>>();
+    let out = Command::new("ffmpeg")
+        .arg("-decoders")
+        .output()
+        .context("Install FFmpeg 5.1+ on PATH")?;
+    ensure!(out.status.success(), "Could not query FFmpeg decoders");
+    check_runtime(
+        &String::from_utf8_lossy(&out.stderr),
+        &String::from_utf8_lossy(&out.stdout),
+        &codecs,
+    )
+}
+#[test]
+fn decoder_failures() {
+    assert!(check_runtime("ffmpeg version 4.4", " V..... h264", &["h264"]).is_err());
+    assert!(check_runtime("ffmpeg version 5.1", " V..... h264", &["hevc"]).is_err());
+    assert!(check_runtime("ffmpeg version N-123", " V..... hevc", &["hevc"]).is_ok());
+}
 pub fn open(path: &Path) -> Result<Movie> {
     open_indexed(path, false)
 }
 pub fn open_indexed(path: &Path, index: bool) -> Result<Movie> {
     let mut pts_us = vec![];
     let path = path.canonicalize()?;
-    let probe=Command::new("ffprobe").args(["-v","error","-show_entries","stream=index,id,codec_type,codec_tag_string,codec_name,width,height:format=start_time,duration","-of","json"]).arg(&path).output().context("Install FFmpeg and ffprobe on PATH")?;
+    let probe=Command::new("ffprobe").args(["-v","error","-show_entries","stream=index,id,has_b_frames,codec_type,codec_tag_string,codec_name,width,height:format=start_time,duration","-of","json"]).arg(&path).output().context("Install FFmpeg and ffprobe on PATH")?;
     ensure!(
         probe.status.success(),
         "{}",
         String::from_utf8_lossy(&probe.stderr)
     );
     let data: serde_json::Value = serde_json::from_slice(&probe.stdout)?;
+    runtime(&data)?;
+    let mut reordered = false;
+    let mut keyframes = Vec::new();
     let mut video = vec![];
     let mut dimensions = vec![];
     let mut meta = vec![];
     for s in data["streams"].as_array().context("no streams")? {
         let i = s["index"].as_u64().context("stream index")? as usize;
         if s["codec_type"] == "video" && video.len() < 2 {
+            reordered |= s["has_b_frames"].as_u64().unwrap_or_default() > 0;
             dimensions.push([
                 s["width"].as_u64().unwrap_or_default() as usize,
                 s["height"].as_u64().unwrap_or_default() as usize,
@@ -130,6 +192,10 @@ pub fn open_indexed(path: &Path, index: bool) -> Result<Movie> {
                     ends[j] = ends[j].max(t - start + dt);
                     last_pts[j] = last_pts[j].max(((t - start) * 1e6).round() as i64);
                 }
+                if i == video[0].0 && val(&row, "flags=").is_some_and(|f| f.contains('K')) {
+                    ensure!(keyframes.len() < 2_000_000, "keyframe limit");
+                    keyframes.push(((t - start) * 1e6).round() as i64);
+                }
                 if i == video[0].0 && index {
                     ensure!(pts_us.len() < 2_000_000, "PTS limit");
                     pts_us.push(((t - start) * 1e6).round() as i64);
@@ -170,7 +236,10 @@ pub fn open_indexed(path: &Path, index: bool) -> Result<Movie> {
     ensure!(duration.is_finite() && duration > 0., "missing duration");
     pts_us.sort_unstable();
     pts_us.dedup();
+    keyframes.sort_unstable();
     Ok(Movie {
+        keyframes,
+        reordered,
         last_us: last_pts.into_iter().min().context("missing video PTS")?,
         short_tail,
         pts_us,
@@ -184,6 +253,11 @@ pub fn open_indexed(path: &Path, index: bool) -> Result<Movie> {
 pub struct Picture {
     pub us: i64,
     pub rgb: Vec<u8>,
+}
+impl Picture {
+    pub fn near_white(&self) -> bool {
+        !self.rgb.is_empty() && self.rgb.iter().step_by(31).all(|&x| x >= 250)
+    }
 }
 pub struct Decoder {
     child: Child,
@@ -303,51 +377,100 @@ impl Decoder {
 }
 pub struct Pair {
     decoders: Vec<Decoder>,
+    start_us: i64,
     limit: Option<i64>,
     last: Option<i64>,
 }
 impl Pair {
+    /// Explicit recovery only. Never use this path for normal playback or audits.
+    pub fn recover(
+        m: &Movie,
+        after: i64,
+        crop: Option<[usize; 2]>,
+    ) -> Result<(Self, Vec<Picture>)> {
+        let mut error = None;
+        for &us in m
+            .keyframes
+            .iter()
+            .filter(|&&k| k > after && k <= m.last_us)
+            .take(4)
+        {
+            let mut pair = Self::region(m, (us - 10).max(0) as f64 / 1e6, crop)?;
+            match pair.read() {
+                Ok(Some(batch)) if batch[0].us.abs_diff(us) <= 5000 => return Ok((pair, batch)),
+                Err(e) => error = Some(e),
+                _ => {}
+            }
+        }
+        Err(error.unwrap_or_else(|| {
+            anyhow::anyhow!("No decodable keyframe pair in the next four groups")
+        }))
+    }
     pub fn start(m: &Movie, start: f64) -> Result<Self> {
+        Self::region(m, start, None)
+    }
+    pub fn region(m: &Movie, start: f64, crop: Option<[usize; 2]>) -> Result<Self> {
+        if let Some([x, y]) = crop {
+            ensure!(
+                m.dimensions
+                    .iter()
+                    .all(|[w, h]| x.saturating_add(512) <= *w && y.saturating_add(512) <= *h),
+                "invalid 512x512 region"
+            );
+        }
+        ensure!(start.is_finite() && start >= 0., "invalid seek");
+        // In fragmented recordings a keyframe DTS can precede the requested display
+        // time even though its PTS is later. Decode through the reorder window.
+        let seek = if m.reordered {
+            (start - 0.5).max(0.)
+        } else {
+            start
+        };
         Ok(Self {
+            start_us: (start * 1e6).round() as i64,
             limit: m.short_tail.then_some(m.last_us),
             last: None,
             decoders: m
                 .video
                 .iter()
-                .map(|v| Decoder::start(&m.path, v.0, start, 512, 512, None))
+                .map(|v| Decoder::start_region(&m.path, v.0, seek, 512, 512, None, crop))
                 .collect::<Result<_>>()?,
         })
     }
     pub fn read(&mut self) -> Result<Option<Vec<Picture>>> {
-        if self
-            .last
-            .zip(self.limit)
-            .is_some_and(|(last, limit)| last >= limit)
-        {
-            return Ok(None);
-        }
-        let mut out = vec![];
-        for d in &mut self.decoders {
-            if let Some(p) = d.next_picture()? {
-                out.push(p)
+        loop {
+            if self
+                .last
+                .zip(self.limit)
+                .is_some_and(|(last, limit)| last >= limit)
+            {
+                return Ok(None);
+            }
+            let mut out = vec![];
+            for d in &mut self.decoders {
+                if let Some(p) = d.next_picture()? {
+                    out.push(p)
+                }
+            }
+            if out.is_empty() {
+                return Ok(None);
+            }
+            ensure!(
+                out.len() == self.decoders.len(),
+                "video tracks ended at different frames"
+            );
+            if out.len() == 2 {
+                ensure!(
+                    out[0].us.abs_diff(out[1].us) <= 5000,
+                    "eyes differ by more than 5 ms: {} vs {}",
+                    out[0].us,
+                    out[1].us
+                )
+            }
+            self.last = Some(out[0].us);
+            if out[0].us >= self.start_us {
+                return Ok(Some(out));
             }
         }
-        if out.is_empty() {
-            return Ok(None);
-        }
-        ensure!(
-            out.len() == self.decoders.len(),
-            "video tracks ended at different frames"
-        );
-        if out.len() == 2 {
-            ensure!(
-                out[0].us.abs_diff(out[1].us) <= 5000,
-                "eyes differ by more than 5 ms: {} vs {}",
-                out[0].us,
-                out[1].us
-            )
-        }
-        self.last = Some(out[0].us);
-        Ok(Some(out))
     }
 }
