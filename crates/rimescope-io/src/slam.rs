@@ -41,6 +41,32 @@ pub(super) fn read(path: &Path, m: &serde_json::Value, mut s: Scene) -> Result<S
         m["frames"] == times.len() && !times.is_empty(),
         "frame count"
     );
+    if let Some(size) = m.get("preview_size") {
+        let [w, h]: [u32; 2] = serde_json::from_value(size.clone())?;
+        let sizes: [[u32; 2]; 2] = serde_json::from_value(m["sensor_sizes"].clone())?;
+        ensure!(
+            (1..=2048).contains(&w)
+                && (1..=2048).contains(&h)
+                && sizes.iter().flatten().all(|v| *v > 0)
+                && times.len() <= 384,
+            "preview dimensions"
+        );
+        s.eye_scale = Some(sizes.map(|[x, y]| [w as f32 / x as f32, h as f32 / y as f32]));
+        let mut remaining = 256 * 1024 * 1024_u64;
+        for i in 0..times.len() {
+            let mut read = |eye: usize| -> Result<Vec<u8>> {
+                let p = path.join(format!("eye{eye}/{i:04}.jpg"));
+                let len = fs::metadata(&p)?.len();
+                remaining = remaining
+                    .checked_sub(len)
+                    .context("preview budget exceeded")?;
+                let data = fs::read(p)?;
+                ensure!(data.starts_with(&[255, 216]), "invalid stereo preview");
+                Ok(data)
+            };
+            s.eye_jpeg.push([read(0)?, read(1)?]);
+        }
+    }
     let count = m["observations"]
         .as_u64()
         .context("missing observation count")?;

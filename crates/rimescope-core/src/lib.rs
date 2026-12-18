@@ -10,6 +10,8 @@ pub struct IndexedCamera {
 }
 #[derive(Default)]
 pub struct Scene {
+    pub eye_jpeg: Vec<[Vec<u8>; 2]>,
+    pub eye_scale: Option<[[f32; 2]; 2]>,
     pub observations: std::collections::BTreeMap<(i64, u8), Vec<Residual>>,
     pub cameras: Vec<IndexedCamera>,
     pub colors: Vec<[u8; 3]>,

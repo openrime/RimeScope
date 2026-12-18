@@ -3,6 +3,30 @@ use rerun as rr;
 use rimescope_core::Scene;
 
 fn log(rec: &rr::RecordingStream, scene: &Scene) -> Result<()> {
+    if !scene.observations.is_empty() || scene.eye_scale.is_some() {
+        use rr::blueprint::{
+            Blueprint, Horizontal, Spatial2DView, Spatial3DView, TimePanel, TimeSeriesView,
+            Vertical,
+        };
+        let stereo = Horizontal::new([
+            Spatial2DView::new("Front · measured / predicted")
+                .with_origin("/eye0")
+                .into(),
+            Spatial2DView::new("Rear · measured / predicted")
+                .with_origin("/eye1")
+                .into(),
+        ]);
+        let plots = Horizontal::new([
+            Spatial3DView::new("SLAM").with_origin("/world").into(),
+            TimeSeriesView::new("In-sample residuals · sensor px")
+                .with_origin("/error_px")
+                .into(),
+        ]);
+        Blueprint::new(Vertical::new([stereo.into(), plots.into()]))
+            .with_auto_views(false)
+            .with_time_panel(TimePanel::new().with_timeline("frame"))
+            .send(rec, Default::default())?;
+    }
     if let Some(bytes) = &scene.gaussians {
         let splats = rr::GaussianSplats3D::from_ply_file_contents(bytes, None)?;
         rec.log_static("world/model", &splats)?;
@@ -120,27 +144,39 @@ fn log(rec: &rr::RecordingStream, scene: &Scene) -> Result<()> {
                 )?;
             }
         }
-        if !scene.observations.is_empty() {
+        if !scene.observations.is_empty() || scene.eye_scale.is_some() {
             for eye in 0..2 {
                 let group = format!("eye{eye}");
+                if let Some(images) = scene.eye_jpeg.get(idx) {
+                    rec.log(
+                        format!("{group}/image"),
+                        &rr::EncodedImage::from_file_contents(images[eye as usize].clone())
+                            .with_media_type("image/jpeg"),
+                    )?;
+                }
+                let scale = scene.eye_scale.map_or([1., 1.], |k| k[eye as usize]);
+                let map =
+                    |p: [f32; 2]| -> [f32; 2] { std::array::from_fn(|i| (p[i] + 0.5) * scale[i]) };
                 let obs = scene
                     .observations
                     .get(&(f.index, eye))
                     .map_or(&[][..], Vec::as_slice);
                 rec.log(
                     format!("{group}/measured"),
-                    &rr::Points2D::new(obs.iter().map(|v| v.observed))
+                    &rr::Points2D::new(obs.iter().map(|v| map(v.observed)))
                         .with_colors([rr::Color::from_rgb(22, 210, 112)]),
                 )?;
                 rec.log(
                     format!("{group}/predicted"),
-                    &rr::Points2D::new(obs.iter().map(|v| v.prediction))
+                    &rr::Points2D::new(obs.iter().map(|v| map(v.prediction)))
                         .with_colors([rr::Color::from_rgb(65, 128, 255)]),
                 )?;
                 rec.log(
                     format!("{group}/residual"),
-                    &rr::LineStrips2D::new(obs.iter().map(|v| vec![v.observed, v.prediction]))
-                        .with_colors([rr::Color::from_rgb(255, 65, 48)]),
+                    &rr::LineStrips2D::new(
+                        obs.iter().map(|v| vec![map(v.observed), map(v.prediction)]),
+                    )
+                    .with_colors([rr::Color::from_rgb(255, 65, 48)]),
                 )?;
                 if !obs.is_empty() {
                     let mut errors: Vec<_> = obs.iter().map(|v| v.error()).collect();
