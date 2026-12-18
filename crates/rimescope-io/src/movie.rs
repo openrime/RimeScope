@@ -15,6 +15,8 @@ pub struct Movie {
     pub pts_us: Vec<i64>,
     pub dimensions: Vec<[usize; 2]>,
     pub duration: f64,
+    pub short_tail: bool,
+    pub last_us: i64,
 }
 #[derive(Clone, Debug)]
 pub struct Packet {
@@ -74,13 +76,17 @@ pub fn open_indexed(path: &Path, index: bool) -> Result<Movie> {
     let start = sec("start_time");
     let mut duration = sec("duration");
     let mut packets = vec![];
-    if index || !meta.is_empty() || duration <= 0. {
+    let length = path.metadata()?.len();
+    let mut ends = vec![0f64; video.len()];
+    let mut last_pts = vec![i64::MIN; video.len()];
+    let mut short_tail = false;
+    {
         let mut child = Command::new("ffprobe")
             .args([
                 "-v",
                 "error",
                 "-show_entries",
-                "packet=stream_index,pts_time,size,pos",
+                "packet=stream_index,pts_time,duration_time,size,pos,flags",
                 "-of",
                 "compact=p=0:nk=0",
             ])
@@ -97,12 +103,36 @@ pub fn open_indexed(path: &Path, index: bool) -> Result<Movie> {
                 let Some(t) = val(&row, "pts_time=").and_then(|s| s.parse::<f64>().ok()) else {
                     continue;
                 };
-                if i == video[0].0 {
-                    if index {
-                        ensure!(pts_us.len() < 2_000_000, "PTS limit");
-                        pts_us.push(((t - start) * 1e6).round() as i64);
+                if !t.is_finite() {
+                    continue;
+                }
+                let Some(pos) = val(&row, "pos=").and_then(|s| s.parse::<u64>().ok()) else {
+                    continue;
+                };
+                let Some(bytes) = val(&row, "size=").and_then(|s| s.parse::<u64>().ok()) else {
+                    continue;
+                };
+                if bytes == 0
+                    || pos.checked_add(bytes).is_none_or(|end| end > length)
+                    || val(&row, "flags=").is_some_and(|f| f.contains('C'))
+                {
+                    if video.iter().any(|v| v.0 == i) {
+                        short_tail = true;
+                        break;
                     }
-                    duration = duration.max(t - start)
+                    continue;
+                }
+                if let Some(j) = video.iter().position(|v| v.0 == i) {
+                    let dt = val(&row, "duration_time=")
+                        .and_then(|s| s.parse::<f64>().ok())
+                        .filter(|n| n.is_finite() && *n > 0. && *n <= 1.)
+                        .unwrap_or(0.);
+                    ends[j] = ends[j].max(t - start + dt);
+                    last_pts[j] = last_pts[j].max(((t - start) * 1e6).round() as i64);
+                }
+                if i == video[0].0 && index {
+                    ensure!(pts_us.len() < 2_000_000, "PTS limit");
+                    pts_us.push(((t - start) * 1e6).round() as i64);
                 }
                 if meta.contains(&i) {
                     let size = val(&row, "size=").context("missing size")?.parse()?;
@@ -120,18 +150,29 @@ pub fn open_indexed(path: &Path, index: bool) -> Result<Movie> {
             }
             Ok(())
         })();
-        if read.is_err() {
+        if read.is_err() || short_tail {
             let _ = child.kill();
         }
         let status = child.wait()?;
         read?;
-        ensure!(status.success(), "packet index failed");
+        ensure!(status.success() || short_tail, "packet index failed");
+        let common = ends.into_iter().fold(f64::INFINITY, f64::min);
+        if common > 0. {
+            short_tail |= duration - common > 0.15;
+            duration = common;
+            packets.retain(|p| (p.us as f64) < duration * 1e6);
+            pts_us.retain(|p| (*p as f64) < duration * 1e6)
+        } else {
+            anyhow::bail!("No complete pair of video packets")
+        }
     }
     packets.sort_by_key(|p| p.us);
     ensure!(duration.is_finite() && duration > 0., "missing duration");
     pts_us.sort_unstable();
     pts_us.dedup();
     Ok(Movie {
+        last_us: last_pts.into_iter().min().context("missing video PTS")?,
+        short_tail,
         pts_us,
         path,
         video,
@@ -262,10 +303,14 @@ impl Decoder {
 }
 pub struct Pair {
     decoders: Vec<Decoder>,
+    limit: Option<i64>,
+    last: Option<i64>,
 }
 impl Pair {
     pub fn start(m: &Movie, start: f64) -> Result<Self> {
         Ok(Self {
+            limit: m.short_tail.then_some(m.last_us),
+            last: None,
             decoders: m
                 .video
                 .iter()
@@ -274,6 +319,13 @@ impl Pair {
         })
     }
     pub fn read(&mut self) -> Result<Option<Vec<Picture>>> {
+        if self
+            .last
+            .zip(self.limit)
+            .is_some_and(|(last, limit)| last >= limit)
+        {
+            return Ok(None);
+        }
         let mut out = vec![];
         for d in &mut self.decoders {
             if let Some(p) = d.next_picture()? {
@@ -295,6 +347,7 @@ impl Pair {
                 out[1].us
             )
         }
+        self.last = Some(out[0].us);
         Ok(Some(out))
     }
 }

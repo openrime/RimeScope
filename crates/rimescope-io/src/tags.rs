@@ -129,7 +129,13 @@ pub fn read(f: &mut File, p: &Packet) -> Result<Vec<Field>> {
     let mut b = vec![0; p.size];
     f.read_exact(&mut b)?;
     let mut out = vec![];
-    fields(&b, "", p.pos, 0, &mut out)?;
+    // Some recorders prefix the outer device container with an eight-byte clock.
+    let skip = if !b.starts_with(b"DEVC") && b.get(8..13) == Some(&b"DEVC\0"[..]) {
+        8
+    } else {
+        0
+    };
+    fields(&b[skip..], "", p.pos + skip as u64, 0, &mut out)?;
     Ok(out)
 }
 #[derive(Default, Clone)]

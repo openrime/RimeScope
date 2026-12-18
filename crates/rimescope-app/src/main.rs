@@ -29,10 +29,31 @@ fn main() -> Result<()> {
     } else {
         None
     };
-    let path = std::path::PathBuf::from(
-        args.next()
-            .context("usage: rimescope [--media-root DIR] INPUT [NEW.rrd]")?,
-    );
+    let types = ["rimv", "lrp", "insv", "osv", "mp4", "mov"];
+    let path = if let Some(file) = args.next() {
+        std::path::PathBuf::from(file)
+    } else if let Some(file) = rfd::FileDialog::new()
+        .add_filter("Camera recording", &types)
+        .add_filter("Rerun recording", &["rrd"])
+        .pick_file()
+    {
+        file
+    } else {
+        return Ok(());
+    };
+    if path
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("rrd"))
+    {
+        return rimescope_rerun::window::reopen(&path);
+    }
+    if path.is_file()
+        && path
+            .extension()
+            .is_some_and(|x| types.iter().any(|t| x.eq_ignore_ascii_case(t)))
+    {
+        return player::run(&path, vec![]);
+    }
     if path == std::path::Path::new("video") {
         return player::run(
             args.next().context("video FILE")?.as_ref(),

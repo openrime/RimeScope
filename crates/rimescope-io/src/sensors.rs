@@ -1,86 +1,386 @@
+use crate::{
+    movie::Movie,
+    tags::{Field, Mapping, read},
+};
 use anyhow::{Context, Result, ensure};
 use std::{fs::File, path::Path};
 use telemetry_parser::tags_impl::{GroupId, TagId, TagValue};
 #[derive(Default)]
 pub struct Series {
     pub name: String,
-    pub points: Vec<[f64; 4]>,
+    pub points: Vec<[f64; 5]>,
     pub channels: usize,
 }
 impl Series {
-    fn add(&mut self, t: f64, v: [f64; 3]) -> Result<()> {
-        ensure!(
-            t.is_finite() && v.iter().all(|x| x.is_finite()),
-            "invalid sample"
-        );
-        self.points.push([t, v[0], v[1], v[2]]);
-        Ok(())
+    fn add(&mut self, t: f64, v: &[f64]) {
+        if v.len() != self.channels || !t.is_finite() || !v.iter().all(|n| n.is_finite()) {
+            return;
+        }
+        let mut p = [t, 0., 0., 0., 0.];
+        p[1..=v.len()].copy_from_slice(v);
+        if self.channels == 4 {
+            let norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+            if !(0.8..=1.2).contains(&norm) {
+                return;
+            }
+        }
+        self.points.push(p)
+    }
+    fn gps(&mut self, t: f64, lat: f64, lon: f64) {
+        if lat.abs() <= 90. && lon.abs() <= 180. {
+            self.add(t, &[lat, lon])
+        }
     }
 }
 pub struct Sensors {
     pub camera: String,
-    pub data: [Series; 3],
+    pub data: [Series; 6],
 }
 impl Sensors {
+    fn new(camera: String) -> Self {
+        Self {
+            camera,
+            data: [
+                ("Gyro deg/s", 3),
+                ("ACCL m/s²", 3),
+                ("Exposure ms", 1),
+                ("CurQ", 4),
+                ("TarQ", 4),
+                ("GPS", 2),
+            ]
+            .map(|(n, channels)| Series {
+                name: n.into(),
+                channels,
+                ..Default::default()
+            }),
+        }
+    }
+    fn finish(mut self) -> Self {
+        for d in &mut self.data {
+            d.points.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        }
+        self
+    }
     pub fn summary(&self) -> String {
         self.data.iter().fold(self.camera.clone(), |s, d| {
             format!("{s}   {}: {}", d.name, d.points.len())
         })
     }
 }
+fn profile(path: &Path) -> Result<Option<serde_json::Value>> {
+    let ext = path
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    if !ext.bytes().all(|c| c.is_ascii_alphanumeric()) {
+        return Ok(None);
+    }
+    let file = std::env::current_exe()?
+        .with_file_name("profiles")
+        .join(format!("{ext}.json"));
+    if !file.try_exists()? {
+        return Ok(None);
+    }
+    let v: serde_json::Value = serde_json::from_reader(File::open(&file)?)?;
+    ensure!(v.is_object(), "Invalid sensor profile {}", file.display());
+    Ok(Some(v))
+}
 pub fn load(path: &Path) -> Result<Sensors> {
-    let mut f = File::open(path)?;
-    let len = f.metadata()?.len();
-    let input = telemetry_parser::Input::from_stream(&mut f, len, path, |_| {}, Default::default())
-        .context("telemetry-parser could not identify the recording")?;
-    let mut data = ["Gyro (deg/s)", "Accel (m/s²)", "Exposure (ms)"].map(|s| Series {
-        name: s.into(),
-        channels: 3,
-        ..Default::default()
-    });
-    data[2].channels = 1;
-    for row in telemetry_parser::util::normalized_imu(&input, None)? {
-        if let Some(v) = row.gyro {
-            data[0].add(row.timestamp_ms, v)?
-        }
-        if let Some(v) = row.accl {
-            data[1].add(row.timestamp_ms, v)?
+    if let Some(p) = profile(path)? {
+        return mapped(&crate::movie::open(path)?, &p);
+    }
+    external(path)
+}
+pub fn load_movie(movie: &Movie) -> Result<Sensors> {
+    if let Some(p) = profile(&movie.path)? {
+        return mapped(movie, &p);
+    }
+    external(&movie.path)
+}
+fn sample_times(fields: &[Field], tag: &str, profile: &serde_json::Value) -> Option<Vec<i64>> {
+    for base in profile["bases_us"].as_array()? {
+        for link in ["", profile["link"].as_str().unwrap_or_default()] {
+            let m = Mapping {
+                data: tag.into(),
+                link: link.into(),
+                base: base.as_str()?.into(),
+                offsets: profile["offsets_us"].as_str()?.into(),
+            };
+            if let Ok((_, times)) = m.map(fields) {
+                return Some(times);
+            }
         }
     }
-    for packet in input.samples.iter().flatten() {
-        if let Some(item) = packet
-            .tag_map
-            .as_ref()
-            .and_then(|g| g.get(&GroupId::Exposure))
-            .and_then(|x| x.get(&TagId::Data))
-            && let TagValue::Vec_TimeScalar_f64(values) = &item.value
+    None
+}
+fn scalar(bytes: &[u8]) -> Option<f64> {
+    Some(f32::from_be_bytes(bytes.get(..4)?.try_into().ok()?) as f64)
+}
+fn mapped(movie: &Movie, p: &serde_json::Value) -> Result<Sensors> {
+    let mut file = File::open(&movie.path)?;
+    let mut out = Sensors::new("GPMF · mapped".into());
+    let mut bad = 0;
+    let mut gps_clock = None;
+    for packet in &movie.packets {
+        let Ok(fields) = read(&mut file, packet) else {
+            bad += 1;
+            continue;
+        };
+        let ms = packet.us as f64 / 1000.;
+        for (idx, key) in [
+            "gyro",
+            "accel",
+            "exposure_seconds",
+            "current",
+            "target",
+            "gps9",
+        ]
+        .into_iter()
+        .enumerate()
         {
-            // The Insta360 parser emits seconds for both time and shutter duration.
-            if input.camera_type().starts_with("Insta360") {
-                for sample in values.get() {
-                    if sample.v > 0. && sample.v.is_finite() {
-                        data[2].add(sample.t * 1000., [sample.v * 1000., 0., 0.])?
+            let Some(tag) = p[key].as_str() else { continue };
+            let Some(f) = fields.iter().find(|f| f.tag == tag) else {
+                continue;
+            };
+            let d = &mut out.data[idx];
+            if idx == 2 {
+                if let Some(x) = f
+                    .bytes
+                    .get(p["exposure_byte"].as_u64().unwrap_or_default() as usize..)
+                    .and_then(scalar)
+                    && x > 0.
+                {
+                    d.add(ms, &[x * 1000.])
+                }
+                continue;
+            }
+            if idx == 5 {
+                if f.typ == b'l' && f.width == 36 {
+                    for r in f.bytes.as_chunks::<36>().0 {
+                        let val =
+                            |i: usize| i32::from_be_bytes([r[i], r[i + 1], r[i + 2], r[i + 3]]);
+                        let stamp = (val(20), val(24));
+                        if matches!(val(32), 2 | 3) && (stamp == (0, 0) || gps_clock != Some(stamp))
+                        {
+                            d.gps(ms, val(0) as f64 / 1e7, val(4) as f64 / 1e7);
+                            gps_clock = Some(stamp)
+                        }
                     }
+                }
+                continue;
+            }
+            if f.typ != b'f' || f.width != d.channels * 4 {
+                bad += 1;
+                continue;
+            }
+            let times = if f.count > 1 || idx < 2 {
+                sample_times(&fields, tag, p)
+            } else {
+                None
+            };
+            if times.is_none() && f.count > 1 {
+                bad += 1;
+                continue;
+            }
+            for (i, row) in f.bytes.chunks_exact(f.width).enumerate() {
+                let mut v = [0.; 4];
+                for (x, b) in v.iter_mut().zip(row.as_chunks::<4>().0) {
+                    *x = scalar(b).context("short float")?;
+                    if idx == 0 {
+                        *x = x.to_degrees()
+                    }
+                }
+                let t = times
+                    .as_ref()
+                    .and_then(|a| a.get(i))
+                    .map_or(ms, |u| *u as f64 / 1000.);
+                d.add(t, &v[..d.channels])
+            }
+        }
+    }
+    if bad > 0 {
+        out.camera
+            .push_str(&format!(" · {bad} bad packets/fields skipped"))
+    }
+    Ok(out.finish())
+}
+fn external(path: &Path) -> Result<Sensors> {
+    let mut f = File::open(path)?;
+    let len = f.metadata()?.len();
+    let input=telemetry_parser::Input::from_stream(&mut f,len,path,|_|{},Default::default()).context("No supported telemetry. For custom GPMF install profiles/<extension>.json beside the application.")?;
+    let mut out = Sensors::new(format!(
+        "{} {}",
+        input.camera_type(),
+        input.camera_model().map_or("", String::as_str)
+    ));
+    let data = &mut out.data;
+    match telemetry_parser::util::normalized_imu(&input, None) {
+        Ok(rows) => {
+            for row in rows {
+                if let Some(v) = row.gyro {
+                    data[0].add(row.timestamp_ms, &v)
+                }
+                if let Some(v) = row.accl {
+                    data[1].add(row.timestamp_ms, &v)
+                }
+            }
+        }
+        Err(e) => out.camera.push_str(&format!(" · IMU: {e}")),
+    }
+    let mut gps_start = None;
+    for packet in input.samples.iter().flatten() {
+        let Some(tags) = &packet.tag_map else {
+            continue;
+        };
+        let get = |g, t| tags.get(&g)?.get(&t).map(|v| &v.value);
+        if let Some(TagValue::Vec_TimeScalar_f64(values)) = get(GroupId::Exposure, TagId::Data)
+            && input.camera_type().starts_with("Insta360")
+        {
+            for s in values.get() {
+                if s.v > 0. {
+                    data[2].add(s.t * 1000., &[s.v * 1000.])
+                }
+            }
+        }
+        if let Some(TagValue::u32x2(r)) = get(GroupId::Exposure, TagId::ShutterSpeed) {
+            let (n, d) = *r.get();
+            if n > 0 && d > 0 {
+                data[2].add(packet.timestamp_ms, &[1000. * n as f64 / d as f64])
+            }
+        }
+        if let Some(TagValue::Vec_TimeQuaternion_f64(values)) =
+            get(GroupId::Quaternion, TagId::Data)
+            && input.camera_type().starts_with("DJI")
+        {
+            data[3].name = "DJI attitude".into();
+            for s in values.get() {
+                let v = &s.v;
+                data[3].add(s.t, &[v.w, v.x, v.y, v.z])
+            }
+        }
+        if let Some(TagValue::Vec_GpsData(values)) = get(GroupId::GPS, TagId::Data) {
+            for s in values.get() {
+                if s.is_acquired && s.unix_timestamp.is_finite() {
+                    let t = *gps_start.get_or_insert(s.unix_timestamp);
+                    data[5].name = "GPS (estimated time)".into();
+                    data[5].gps((s.unix_timestamp - t) * 1000., s.lat, s.lon)
                 }
             }
         }
     }
-    for s in &mut data {
-        s.points.sort_by(|a, b| a[0].total_cmp(&b[0]));
-        if let (Some(first), Some(last)) = (s.points.first(), s.points.last()) {
-            eprintln!(
-                "{} n={} first={first:?} last={last:?}",
-                s.name,
-                s.points.len()
-            );
-        }
+    Ok(out.finish())
+}
+#[test]
+fn invalid_data_is_not_a_fix_or_pose() {
+    let mut s = Sensors::new("test".into());
+    s.data[5].gps(0., 91., 10.);
+    s.data[5].gps(0., 1., f64::NAN);
+    s.data[3].add(0., &[0.; 4]);
+    assert!(s.data.iter().all(|d| d.points.is_empty()));
+    s.data[5].gps(1., 47., -122.);
+    s.data[3].add(0., &[1., 0., 0., 0.]);
+    assert_eq!(s.data[5].points[0][2], -122.);
+    assert_eq!(s.data[3].points.len(), 1);
+}
+#[test]
+fn nonuniform_profile_and_malformed_column() {
+    let mut fields = Vec::new();
+    for (tag, values) in [
+        ("DATA", vec![0i32, 0, 0]),
+        ("TIME", vec![100]),
+        ("DIFF", vec![1, 6, 8]),
+    ] {
+        fields.push(Field {
+            path: "/a".into(),
+            tag: tag.into(),
+            typ: b'l',
+            width: 4,
+            count: values.len(),
+            pos: 0,
+            bytes: values.into_iter().flat_map(i32::to_be_bytes).collect(),
+        })
     }
-    Ok(Sensors {
-        camera: format!(
-            "{} {}",
-            input.camera_type(),
-            input.camera_model().map_or("", String::as_str)
+    let profile = serde_json::json!({"bases_us":["TIME"],"offsets_us":"DIFF"});
+    assert_eq!(
+        sample_times(&fields, "DATA", &profile),
+        Some(vec![101, 106, 108])
+    );
+    fields[2].bytes.truncate(4);
+    assert_eq!(sample_times(&fields, "DATA", &profile), None);
+}
+#[test]
+fn clock_prefixed_device_and_damaged_tail() -> Result<()> {
+    use std::io::Write;
+    let path = std::env::temp_dir().join(format!(
+        "sensor-fixture-{}-{}.bin",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    let mut file = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    let mut payload = vec![];
+    for (tag, kind, w, values) in [
+        (
+            "RATE",
+            b'f',
+            12,
+            vec![1f32.to_bits(), 0, 0, 0, 1f32.to_bits(), 0],
         ),
-        data,
-    })
+        ("ORIG", b'L', 4, vec![1500]),
+        ("DIFF", b'L', 4, vec![0, 1001]),
+        ("POSE", b'f', 16, vec![1f32.to_bits(), 0, 0, 0]),
+        ("GOAL", b'f', 16, vec![0, 1f32.to_bits(), 0, 0]),
+        ("TIME", b'f', 4, vec![0.002f32.to_bits()]),
+        (
+            "GPS9",
+            b'l',
+            36,
+            vec![470000000, (-1220000000i32) as u32, 0, 0, 0, 0, 120, 0, 3],
+        ),
+    ] {
+        payload.extend_from_slice(tag.as_bytes());
+        payload.extend([kind, w, 0, (values.len() * 4 / w as usize) as u8]);
+        payload.extend(values.into_iter().flat_map(u32::to_be_bytes))
+    }
+    file.write_all(&1500u64.to_le_bytes())?;
+    file.write_all(b"DEVC")?;
+    file.write_all(&[0, 4, 0, (payload.len() / 4) as u8])?;
+    file.write_all(&payload)?;
+    drop(file);
+    let packet = crate::movie::Packet {
+        track: 4,
+        us: 3200,
+        pos: 0,
+        size: payload.len() + 16,
+    };
+    let mut bad = packet.clone();
+    bad.size -= 1;
+    let movie = Movie {
+        path: path.clone(),
+        video: vec![],
+        dimensions: vec![],
+        pts_us: vec![],
+        duration: 1.,
+        short_tail: false,
+        last_us: 0,
+        packets: vec![bad, packet],
+    };
+    let profile = serde_json::json!({"gyro":"RATE","bases_us":["ORIG"],"offsets_us":"DIFF","current":"POSE","target":"GOAL","gps9":"GPS9","exposure_seconds":"TIME"});
+    let result = mapped(&movie, &profile);
+    std::fs::remove_file(path)?;
+    let s = result?;
+    assert!(s.camera.contains("1 bad"));
+    assert_eq!(s.data[0].points[1][0], 2.501);
+    assert!((s.data[0].points[0][1] - 57.29578).abs() < 1e-4);
+    assert!((s.data[2].points[0][1] - 2.).abs() < 1e-5);
+    assert_eq!(s.data[3].points[0], [3.2, 1., 0., 0., 0.]);
+    assert_eq!(s.data[4].points[0], [3.2, 0., 1., 0., 0.]);
+    assert_eq!(s.data[5].points[0][2], -122.);
+    Ok(())
 }

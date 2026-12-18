@@ -23,6 +23,17 @@ pub(crate) fn show(
     messages: Vec<rerun::external::re_log_msg::LogMsg>,
     source: &std::path::Path,
 ) -> Result<()> {
+    feed(messages.into_iter().map(Ok), source)
+}
+pub fn reopen(source: &std::path::Path) -> Result<()> {
+    let reader = std::io::BufReader::new(std::fs::File::open(source)?);
+    let messages = re_log_encoding::rrd::DecoderApp::decode_eager(reader)?;
+    feed(messages.map(|r| r.map_err(Into::into)), source)
+}
+fn feed(
+    messages: impl Iterator<Item = Result<rerun::external::re_log_msg::LogMsg>> + Send + 'static,
+    source: &std::path::Path,
+) -> Result<()> {
     let token = re_viewer::MainThreadToken::i_promise_i_am_on_the_main_thread();
     let runtime = tokio::runtime::Runtime::new()?;
     let (tx, rx) = re_log_channel::log_channel(re_log_channel::LogSource::File {
@@ -32,12 +43,13 @@ pub(crate) fn show(
     // synchronously here deadlocks once the channel's byte quota is reached.
     let sender = std::thread::Builder::new()
         .name("recording-feed".into())
-        .spawn(move || {
+        .spawn(move || -> Result<()> {
             for message in messages {
-                if tx.send(message.into()).is_err() {
+                if tx.send(message?.into()).is_err() {
                     break;
                 }
             }
+            Ok(())
         })?;
     let mut options = re_viewer::native::eframe_options(None);
     options.viewport = egui::ViewportBuilder::default()
@@ -78,6 +90,6 @@ pub(crate) fn show(
     .map_err(|e| anyhow::anyhow!("{e}"));
     sender
         .join()
-        .map_err(|_| anyhow::anyhow!("recording feed panicked"))?;
+        .map_err(|_| anyhow::anyhow!("recording feed panicked"))??;
     result
 }

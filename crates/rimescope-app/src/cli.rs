@@ -5,6 +5,27 @@ fn main() -> Result<()> {
         args.next()
             .context("usage: rimescope-cli INPUT [MEDIA_ROOT]")?,
     );
+    if path == std::path::Path::new("decode") {
+        let movie = rimescope_io::movie::open(args.next().context("decode FILE")?.as_ref())?;
+        let mut pair = rimescope_io::movie::Pair::start(&movie, 0.)?;
+        let mut count = 0;
+        let mut last = None;
+        while let Some(f) = pair.read()? {
+            anyhow::ensure!(last.is_none_or(|v| v < f[0].us), "non-increasing PTS");
+            last = Some(f[0].us);
+            count += 1;
+        }
+        anyhow::ensure!(
+            last.is_some_and(|t| t.abs_diff(movie.last_us) <= 5000),
+            "last picture {last:?} vs indexed {}",
+            movie.last_us
+        );
+        println!(
+            "{count} frames, last={last:?}, shortened={}",
+            movie.short_tail
+        );
+        return Ok(());
+    }
     if path == std::path::Path::new("probe") {
         let movie =
             rimescope_io::movie::open(args.next().context("probe FILE [seconds...]")?.as_ref())?;

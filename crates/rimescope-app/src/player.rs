@@ -19,7 +19,9 @@ mod seek;
 type Batch = Vec<Picture>;
 struct Player {
     audit: Option<seek::Audit>,
-    graphs: Option<crate::graphs::Graphs>,
+    graphs: crate::graphs::Graphs,
+    raw: bool,
+    streams: std::collections::BTreeSet<usize>,
     movie: Arc<Movie>,
     file: File,
     rx: Receiver<Result<Batch>>,
@@ -41,7 +43,7 @@ struct Player {
 impl Player {
     fn jump(&mut self) {
         let movie = self.movie.clone();
-        let t = self.seek;
+        let t = self.seek.min(self.movie.last_us.max(0) as f64 / 1e6);
         let (tx, rx) = mpsc::sync_channel(3);
         self.rx = rx;
         self.pending = None;
@@ -135,29 +137,18 @@ impl Player {
     }
     fn inspect(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.heading(if self.graphs.is_some() {
-                "Sensors"
-            } else {
-                "Raw metadata"
-            });
-            let mut ids = std::collections::BTreeSet::new();
-            for p in &self.movie.packets {
-                ids.insert(p.track);
+            ui.selectable_value(&mut self.raw, false, "Sensor plots");
+            if !self.streams.is_empty() {
+                ui.selectable_value(&mut self.raw, true, "Raw metadata");
             }
-            for i in ids {
-                ui.selectable_value(&mut self.track, i, format!("Stream {i}"));
-            }
-            if self.graphs.is_none() && ui.button("Identify camera").clicked() && self.job.is_none()
-            {
-                let path = self.movie.path.clone();
-                self.task(move || tags::brand(&path));
+            if self.raw {
+                for &i in &self.streams {
+                    ui.selectable_value(&mut self.track, i, format!("Stream {i}"));
+                }
             }
         });
-        if self.movie.packets.is_empty() {
-            if let Some(g) = &mut self.graphs {
-                g.draw(ui, self.us as f64 / 1000.);
-            }
-            ui.label(&self.summary);
+        if !self.raw {
+            self.graphs.draw(ui, self.us as f64 / 1000.);
             return;
         }
         let packets = &self.movie.packets;
@@ -320,6 +311,12 @@ impl eframe::App for Player {
                     self.movie.duration
                 ));
                 ui.colored_label(Color32::LIGHT_BLUE, &self.status);
+                if self.movie.short_tail {
+                    ui.colored_label(
+                        Color32::YELLOW,
+                        "Short or corrupt tail · common video range only",
+                    );
+                }
             });
             ui.horizontal(|ui| {
                 let mut t = if ui.input(|i| i.pointer.primary_down()) {
@@ -353,7 +350,7 @@ impl eframe::App for Player {
             });
             let n = self.movie.video.len();
             let size = (ui.available_width() / n as f32 - 12.)
-                .clamp(120., (ui.ctx().content_rect().height() * 0.47).max(140.));
+                .clamp(120., (ui.ctx().content_rect().height() * 0.41).max(140.));
             ui.columns(n, |cols| {
                 for (i, col) in cols.iter_mut().enumerate() {
                     col.vertical_centered(|ui| {
@@ -400,10 +397,9 @@ pub fn run(path: &Path, config: Vec<String>) -> Result<()> {
     };
     let mut p = Player {
         audit,
-        graphs: movie
-            .packets
-            .is_empty()
-            .then(|| crate::graphs::Graphs::open(path.to_path_buf())),
+        graphs: crate::graphs::Graphs::open(movie.clone()),
+        raw: !movie.packets.is_empty() && !config.is_empty(),
+        streams: movie.packets.iter().map(|p| p.track).collect(),
         movie,
         file: File::open(path)?,
         rx: mpsc::channel().1,
