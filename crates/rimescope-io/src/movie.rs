@@ -12,6 +12,8 @@ pub struct Movie {
     pub path: PathBuf,
     pub video: Vec<(usize, String)>,
     pub packets: Vec<Packet>,
+    pub pts_us: Vec<i64>,
+    pub dimensions: Vec<[usize; 2]>,
     pub duration: f64,
 }
 #[derive(Clone, Debug)]
@@ -25,6 +27,10 @@ fn val<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     line.split('|').find_map(|s| s.strip_prefix(name))
 }
 pub fn open(path: &Path) -> Result<Movie> {
+    open_indexed(path, false)
+}
+pub fn open_indexed(path: &Path, index: bool) -> Result<Movie> {
+    let mut pts_us = vec![];
     let path = path.canonicalize()?;
     let probe=Command::new("ffprobe").args(["-v","error","-show_entries","stream=index,id,codec_type,codec_tag_string,codec_name,width,height:format=start_time,duration","-of","json"]).arg(&path).output().context("Install FFmpeg and ffprobe on PATH")?;
     ensure!(
@@ -34,10 +40,15 @@ pub fn open(path: &Path) -> Result<Movie> {
     );
     let data: serde_json::Value = serde_json::from_slice(&probe.stdout)?;
     let mut video = vec![];
+    let mut dimensions = vec![];
     let mut meta = vec![];
     for s in data["streams"].as_array().context("no streams")? {
         let i = s["index"].as_u64().context("stream index")? as usize;
         if s["codec_type"] == "video" && video.len() < 2 {
+            dimensions.push([
+                s["width"].as_u64().unwrap_or_default() as usize,
+                s["height"].as_u64().unwrap_or_default() as usize,
+            ]);
             video.push((
                 i,
                 format!(
@@ -63,7 +74,7 @@ pub fn open(path: &Path) -> Result<Movie> {
     let start = sec("start_time");
     let mut duration = sec("duration");
     let mut packets = vec![];
-    if !meta.is_empty() || duration <= 0. {
+    if index || !meta.is_empty() || duration <= 0. {
         let mut child = Command::new("ffprobe")
             .args([
                 "-v",
@@ -87,6 +98,10 @@ pub fn open(path: &Path) -> Result<Movie> {
                     continue;
                 };
                 if i == video[0].0 {
+                    if index {
+                        ensure!(pts_us.len() < 2_000_000, "PTS limit");
+                        pts_us.push(((t - start) * 1e6).round() as i64);
+                    }
                     duration = duration.max(t - start)
                 }
                 if meta.contains(&i) {
@@ -114,9 +129,13 @@ pub fn open(path: &Path) -> Result<Movie> {
     }
     packets.sort_by_key(|p| p.us);
     ensure!(duration.is_finite() && duration > 0., "missing duration");
+    pts_us.sort_unstable();
+    pts_us.dedup();
     Ok(Movie {
+        pts_us,
         path,
         video,
+        dimensions,
         packets,
         duration,
     })
@@ -146,13 +165,28 @@ impl Decoder {
         h: usize,
         limit: Option<usize>,
     ) -> Result<Self> {
+        Self::start_region(path, index, start, w, h, limit, None)
+    }
+    pub(crate) fn start_region(
+        path: &Path,
+        index: usize,
+        start: f64,
+        w: usize,
+        h: usize,
+        limit: Option<usize>,
+        crop: Option<[usize; 2]>,
+    ) -> Result<Self> {
         ensure!(
             start.is_finite() && start >= 0. && w > 0 && h > 0 && w <= 4096 && h <= 4096,
             "invalid preview"
         );
-        let filter = format!(
-            "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,settb=1/1000000,showinfo"
-        );
+        let filter = if let Some([x, y]) = crop {
+            format!("crop={w}:{h}:{x}:{y}:exact=1,setsar=1,settb=1/1000000,showinfo")
+        } else {
+            format!(
+                "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,settb=1/1000000,showinfo"
+            )
+        };
         let mut cmd = Command::new("ffmpeg");
         cmd.args([
             "-hide_banner",

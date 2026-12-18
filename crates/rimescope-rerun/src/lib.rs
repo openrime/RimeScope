@@ -125,5 +125,6 @@ pub fn view(
     rec.flush_blocking()?;
     window::show(storage.take(), source)
 }
+pub mod compare;
 pub mod geometry;
 pub mod window;

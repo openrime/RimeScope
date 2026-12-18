@@ -3,6 +3,25 @@ mod player;
 use anyhow::{Context, Result};
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
+    if args.next_if(|a| a == "compare").is_some() {
+        let mut path = || {
+            args.next()
+                .map(std::path::PathBuf::from)
+                .context("compare ROOT A B [X Y]")
+        };
+        let root = path()?;
+        let a = path()?;
+        let b = path()?;
+        let crop = match (args.next(), args.next(), args.next()) {
+            (None, None, None) => None,
+            (Some(x), Some(y), None) => {
+                Some([x.to_string_lossy().parse()?, y.to_string_lossy().parse()?])
+            }
+            _ => anyhow::bail!("compare ROOT A B [X Y]"),
+        };
+        let scenes = rimescope_io::compare::pair([&a, &b], &root, crop)?;
+        return rimescope_rerun::compare::show(&a, scenes, crop);
+    }
     let geometry = args.next_if(|a| a == "geometry").is_some();
     let keys = args.next_if(|v| v == "--keys").is_some();
     let root = if args.next_if(|v| v == "--media-root").is_some() {
