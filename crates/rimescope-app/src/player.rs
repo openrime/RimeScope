@@ -372,15 +372,15 @@ impl eframe::App for Player {
     }
 }
 pub fn run(path: &Path, config: Vec<String>) -> Result<()> {
-    let auditing = config == ["--audit-seeks"];
+    let auditing = (1..=2).contains(&config.len()) && config[0] == "--audit-seeks";
     let movie = Arc::new(rimescope_io::movie::open_indexed(path, auditing)?);
     let success = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let audit = auditing
-        .then(|| seek::Audit::new(&movie, success.clone()))
+        .then(|| seek::Audit::new(&movie, success.clone(), config.get(1).map(Path::new)))
         .transpose()?;
     let track = movie.packets.last().map_or(0, |p| p.track);
     let map = match config.as_slice() {
-        [_] if auditing => Mapping::default(),
+        [_] | [_, _] if auditing => Mapping::default(),
         [] => Mapping::default(),
         [data, link, base, offsets] => Mapping {
             data: data.clone(),

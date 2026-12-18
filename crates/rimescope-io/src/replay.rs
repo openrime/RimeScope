@@ -92,7 +92,7 @@ pub fn replay(root: &Path, s: &Scene) -> Result<Signals> {
         }
         v.images.push(images);
     }
-    println!(
+    eprintln!(
         "matched {} frames, {} IMU, {} orientations, {} JPEG bytes",
         rows.len(),
         v.imu.len(),
