@@ -7,7 +7,7 @@ use std::{
     thread,
 };
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Movie {
     pub path: PathBuf,
     pub video: Vec<(usize, String)>,
@@ -90,6 +90,13 @@ pub fn open(path: &Path) -> Result<Movie> {
     open_indexed(path, false)
 }
 pub fn open_indexed(path: &Path, index: bool) -> Result<Movie> {
+    open_tracks(path, index, &[])
+}
+pub fn open_tracks(path: &Path, index: bool, selection: &[usize]) -> Result<Movie> {
+    ensure!(
+        selection.len() <= 2 && (selection.len() < 2 || selection[0] != selection[1]),
+        "select one or two distinct stream indices"
+    );
     let mut pts_us = vec![];
     let path = path.canonicalize()?;
     let probe=Command::new("ffprobe").args(["-v","error","-show_entries","stream=index,id,has_b_frames,codec_type,codec_tag_string,codec_name,width,height:format=start_time,duration","-of","json"]).arg(&path).output().context("Install FFmpeg and ffprobe on PATH")?;
@@ -107,7 +114,10 @@ pub fn open_indexed(path: &Path, index: bool) -> Result<Movie> {
     let mut meta = vec![];
     for s in data["streams"].as_array().context("no streams")? {
         let i = s["index"].as_u64().context("stream index")? as usize;
-        if s["codec_type"] == "video" && video.len() < 2 {
+        if s["codec_type"] == "video"
+            && video.len() < 2
+            && (selection.is_empty() || selection.contains(&i))
+        {
             reordered |= s["has_b_frames"].as_u64().unwrap_or_default() > 0;
             dimensions.push([
                 s["width"].as_u64().unwrap_or_default() as usize,
@@ -129,6 +139,13 @@ pub fn open_indexed(path: &Path, index: bool) -> Result<Movie> {
         }
     }
     ensure!(!video.is_empty(), "no video tracks");
+    if !selection.is_empty() {
+        ensure!(video.len() == selection.len(), "missing selected stream");
+        if video[0].0 != selection[0] {
+            video.reverse();
+            dimensions.reverse();
+        }
+    }
     let sec = |key: &str| {
         data["format"][key]
             .as_str()
@@ -473,4 +490,63 @@ impl Pair {
             }
         }
     }
+}
+fn media_id(path: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(path)?, &mut h)?;
+    Ok(format!("{:x}", h.finalize()))
+}
+impl Movie {
+    pub fn bookmark(&self, out: &Path, us: i64) -> Result<()> {
+        ensure!((0..=self.last_us).contains(&us), "timestamp out of range");
+        let v = serde_json::json!({"version":1,"source":media_id(&self.path)?,"us":us,"tracks":self.video.iter().map(|v|v.0).collect::<Vec<_>>()});
+        serde_json::to_writer(std::fs::File::create_new(out)?, &v)?;
+        Ok(())
+    }
+    pub fn restore(&self, file: &Path) -> Result<i64> {
+        ensure!(file.metadata()?.len() < 4096, "oversized bookmark");
+        let v: serde_json::Value = serde_json::from_reader(std::fs::File::open(file)?)?;
+        let us = v["us"].as_i64().context("missing timestamp")?;
+        ensure!(
+            v["version"] == 1
+                && (0..=self.last_us).contains(&us)
+                && v["tracks"]
+                    == serde_json::json!(self.video.iter().map(|v| v.0).collect::<Vec<_>>())
+                && v["source"] == media_id(&self.path)?,
+            "bookmark source, track order or time mismatch"
+        );
+        Ok(us)
+    }
+}
+#[test]
+fn roundtrip_bookmark() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("book-{}", std::process::id()));
+    std::fs::create_dir(&dir)?;
+    let path = dir.join("video");
+    std::fs::write(&path, b"original")?;
+    let mut m = Movie {
+        path: path.clone(),
+        video: vec![(0, "left".into()), (1, "right".into())],
+        packets: vec![],
+        pts_us: vec![],
+        dimensions: vec![],
+        duration: 1.,
+        short_tail: false,
+        last_us: 900000,
+        keyframes: vec![],
+        reordered: false,
+    };
+    let file = dir.join("mark.json");
+    m.bookmark(&file, 400001)?;
+    assert_eq!(m.restore(&file)?, 400001);
+    m.video.reverse();
+    assert!(m.restore(&file).is_err());
+    m.video.reverse();
+    std::fs::write(&path, b"modified")?;
+    assert!(m.restore(&file).is_err());
+    std::fs::remove_file(file)?;
+    std::fs::remove_file(path)?;
+    std::fs::remove_dir(dir)?;
+    Ok(())
 }

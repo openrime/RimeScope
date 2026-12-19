@@ -24,18 +24,16 @@ pub fn trajectory(file: &Path) -> Result<Vec<Pose>> {
         }
         let (sec, frac) = time.split_once('.').unwrap_or((time, ""));
         ensure!(
-            frac.len() <= 9 && frac.bytes().all(|b| b.is_ascii_digit()),
+            frac.len() <= 32 && frac.bytes().all(|b| b.is_ascii_digit()),
             "invalid timestamp"
         );
+        // TUM exporters can emit sub-nanosecond decimals. Keep epoch seconds exact.
+        let nanos = format!("{:0<9}", &frac[..frac.len().min(9)]).parse::<i128>()?
+            + i128::from(frac.as_bytes().get(9).is_some_and(|c| *c >= b'5'));
         let ns = i64::try_from(
             sec.parse::<i128>()?
                 .checked_mul(1_000_000_000)
-                .and_then(|s| {
-                    s.checked_add(
-                        if time.starts_with('-') { -1 } else { 1 }
-                            * format!("{frac:0<9}").parse::<i128>().ok()?,
-                    )
-                })
+                .and_then(|s| s.checked_add(if time.starts_with('-') { -1 } else { 1 } * nanos))
                 .context("invalid timestamp")?,
         )?;
         let v = cols.map(str::parse::<f32>).collect::<Result<Vec<_>, _>>()?;
@@ -99,6 +97,15 @@ pub fn load(path: &Path) -> Result<Scene> {
         return colmap::load(path);
     }
     let mut scene = Scene::default();
+    if path.join("trajectory.tum").is_file()
+        && path.join("points.ply").is_file()
+        && path.join("run.json").is_file()
+        && !path.join("manifest.json").exists()
+    {
+        scene.poses = trajectory(&path.join("trajectory.tum"))?;
+        scene.landmarks = points(&path.join("points.ply"))?;
+        return Ok(scene);
+    }
     if path.is_file() {
         match path.extension().and_then(|s| s.to_str()) {
             Some("tum") => scene.poses = trajectory(path)?,
@@ -255,6 +262,16 @@ fn timestamp_precision_and_bad_rotation() -> Result<()> {
     let p = std::env::temp_dir().join(format!("test-{}.tum", std::process::id()));
     fs::write(&p, "1700000000.123456789 1 2 3 0 0 0 1\n")?;
     assert_eq!(trajectory(&p)?[0].ns, 1700000000123456789);
+    fs::write(
+        &p,
+        "-0.0000000005 0 0 0 0 0 0 1\n5.23333333333333 0 0 0 0 0 0 1\n1700000000.99999999999 0 0 0 0 0 0 1\n",
+    )?;
+    assert_eq!(
+        trajectory(&p)?.iter().map(|p| p.ns).collect::<Vec<_>>(),
+        [-1, 5233333333, 1700000001000000000]
+    );
+    fs::write(&p, "1.0 0 0 0 0 0 0 1\n1.0000000001 0 0 0 0 0 0 1\n")?;
+    assert!(trajectory(&p).is_err());
     fs::write(&p, "0 1 2 3 0 0 0 0\n")?;
     assert!(trajectory(&p).is_err());
     fs::remove_file(p)?;
@@ -314,7 +331,9 @@ fn read_panorama(path: &Path, scene: &mut Scene) -> Result<()> {
     Ok(())
 }
 pub mod compare;
+pub mod edges;
 pub mod evaluation;
+pub mod ledger;
 pub mod metrics;
 pub mod replay;
 pub mod runner;

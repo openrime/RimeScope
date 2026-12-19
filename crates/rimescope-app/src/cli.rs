@@ -5,11 +5,27 @@ fn main() -> Result<()> {
         args.next()
             .context("usage: rimescope-cli INPUT [MEDIA_ROOT]")?,
     );
-    if path == std::path::Path::new("evaluate") {
+    if path == std::path::Path::new("ledger") {
+        let dir = args.next().context("ledger ROOT")?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&rimescope_io::ledger::index(dir.as_ref())?)?
+        );
+        return Ok(());
+    }
+    if path == std::path::Path::new("evaluate") || path == std::path::Path::new("evaluate-timed") {
         let a = rimescope_io::load(args.next().context("reference")?.as_ref())?;
         let b = rimescope_io::load(args.next().context("candidate")?.as_ref())?;
         anyhow::ensure!(a.clock == b.clock, "clock mismatch");
-        let report = rimescope_io::evaluation::trajectory(&a.poses, &b.poses)?;
+        let tolerance = if path.ends_with("evaluate-timed") {
+            args.next()
+                .context("tolerance ns")?
+                .to_string_lossy()
+                .parse()?
+        } else {
+            0
+        };
+        let report = rimescope_io::evaluation::timed(&a.poses, &b.poses, tolerance)?;
         println!("{report}");
         if let Some(out) = args.next() {
             std::io::Write::write_all(
@@ -17,6 +33,47 @@ fn main() -> Result<()> {
                 report.to_string().as_bytes(),
             )?;
         }
+        return Ok(());
+    }
+    if path == std::path::Path::new("stella") {
+        let f: Vec<_> = args.map(std::path::PathBuf::from).collect();
+        let p = rimescope_io::runner::stella(
+            f.try_into()
+                .map_err(|_| anyhow::anyhow!("stella EXE VIDEO YAML OUTPUT"))?,
+            3600,
+            &std::sync::atomic::AtomicBool::new(false),
+            |s| println!("{s}"),
+        )?;
+        println!("Ready {}", p.display());
+        return Ok(());
+    }
+    if path == std::path::Path::new("batch") {
+        let file = args.next().context("batch JSON")?;
+        let rows: Vec<serde_json::Value> = serde_json::from_reader(std::fs::File::open(file)?)?;
+        anyhow::ensure!(!rows.is_empty() && rows.len() <= 64, "batch size");
+        let mut failed = 0;
+        for r in rows {
+            let job = rimescope_io::runner::Job {
+                images: r["images"].as_str().context("images")?.into(),
+                output: r["output"].as_str().context("output")?.into(),
+                colmap: r["colmap"].as_str().context("colmap")?.into(),
+                brush: r["brush"].as_str().map(Into::into),
+                camera: r["camera"].as_str().unwrap_or("PINHOLE").into(),
+                params: r["params"].as_str().unwrap_or_default().to_owned(),
+                gpu: r["gpu"].as_bool().unwrap_or(false),
+                timeout: r["timeout_s"].as_u64().unwrap_or(3600),
+                quality: r["quality"].as_str().unwrap_or("low").into(),
+                steps: r["steps"].as_u64().unwrap_or(1000).try_into()?,
+                resolution: r["resolution"].as_u64().unwrap_or(512).try_into()?,
+            };
+            if let Err(e) = job.run(&std::sync::atomic::AtomicBool::new(false), |s| {
+                println!("{s}")
+            }) {
+                failed += 1;
+                eprintln!("{}: {e}", job.output.display());
+            }
+        }
+        anyhow::ensure!(failed == 0, "{failed} failed runs");
         return Ok(());
     }
     if path == std::path::Path::new("run") {
@@ -48,12 +105,32 @@ fn main() -> Result<()> {
             brush,
             steps,
             resolution,
+            camera: "PINHOLE".into(),
+            gpu: false,
+            params: String::new(),
+            timeout: 3600,
             quality: "low".into(),
         };
         let out = job.run(&std::sync::atomic::AtomicBool::new(false), |s| {
             println!("{s}")
         })?;
         println!("Ready {}", out.display());
+        return Ok(());
+    }
+    if path == std::path::Path::new("edges") {
+        let a: Vec<_> = args.map(std::path::PathBuf::from).collect();
+        anyhow::ensure!(a.len() == 5, "edges ROOT A B ANNOTATIONS NEW_JSON");
+        let ann: serde_json::Value = serde_json::from_slice(&std::fs::read(&a[3])?)?;
+        let crop = serde_json::from_value(ann["crop"].clone())?;
+        let (pair, models) = rimescope_io::compare::pair([&a[1], &a[2]], &a[0], Some(crop), true)?;
+        let mut report = rimescope_io::edges::score(
+            &pair,
+            &ann,
+            &rimescope_io::compare::identity(&a[1])?.0,
+            crop,
+        )?;
+        report["models"] = serde_json::json!(models);
+        serde_json::to_writer(std::fs::File::create_new(&a[4])?, &report)?;
         return Ok(());
     }
     if path == std::path::Path::new("score") {

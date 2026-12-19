@@ -1,10 +1,14 @@
 mod graphs;
 mod lab;
 mod player;
+mod shelf;
 mod wipe;
 use anyhow::{Context, Result};
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
+    if args.peek().is_none() {
+        return lab::show(args);
+    }
     if args.next_if(|a| a == "models").is_some() {
         let a = std::path::PathBuf::from(args.next().context("models RUN_A RUN_B")?);
         let b = std::path::PathBuf::from(args.next().context("missing second run")?);

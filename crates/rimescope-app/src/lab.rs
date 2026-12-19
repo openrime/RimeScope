@@ -13,7 +13,13 @@ use std::{
 };
 type Task = thread::JoinHandle<Result<PathBuf>>;
 struct Lab {
+    tracks: String,
+    shelf: crate::shelf::Shelf,
     provider: Provider,
+    gpu: bool,
+    params: String,
+    camera: String,
+    timeout: u64,
     paths: [String; 4],
     steps: u32,
     res: u32,
@@ -24,6 +30,7 @@ struct Lab {
     lines: std::collections::VecDeque<String>,
     artifact: Option<PathBuf>,
     report: String,
+    tolerance_ms: f64,
     reference: String,
     candidate: String,
 }
@@ -60,7 +67,18 @@ fn replay(p: &Path) -> Result<()> {
 impl Lab {
     fn start(&mut self) {
         let [images, output, colmap, brush] = self.paths.clone().map(PathBuf::from);
+        let stella = self.provider == Provider::Stella;
+        let files = [
+            colmap.clone(),
+            images.clone(),
+            brush.clone(),
+            output.clone(),
+        ];
         let job = Job {
+            camera: self.camera.clone(),
+            gpu: self.gpu,
+            params: self.params.clone(),
+            timeout: self.timeout,
             images,
             output,
             colmap,
@@ -76,6 +94,11 @@ impl Lab {
         self.artifact = None;
         self.rx = Some(rx);
         self.worker = Some(thread::spawn(move || {
+            if stella {
+                return rimescope_io::runner::stella(files, job.timeout, &stop, |s| {
+                    let _ = tx.try_send(s);
+                });
+            }
             job.run(&stop, |text| {
                 let _ = tx.try_send(text);
             })
@@ -94,7 +117,11 @@ impl Lab {
             anyhow::ensure!(a.clock == b.clock, "clock mismatch");
             report.push_str(&format!(
                 "\n{}",
-                rimescope_io::evaluation::trajectory(&a.poses, &b.poses)?
+                serde_json::to_string_pretty(&rimescope_io::evaluation::timed(
+                    &a.poses,
+                    &b.poses,
+                    (self.tolerance_ms * 1e6).round() as u64
+                )?)?
             ));
         }
         Ok(report)
@@ -102,15 +129,89 @@ impl Lab {
 }
 impl eframe::App for Lab {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        egui::ScrollArea::vertical().id_salt("lab").show(ui,|ui|{
+        ui.spacing_mut().item_spacing=egui::vec2(9.,8.);
+        ui.spacing_mut().button_padding=egui::vec2(9.,5.);
+        ui.add_space(8.);
         ui.heading("RimeScope   /   Local research");
-        ui.label("Ordered pinhole photos · local executables only · no upload");
+        self.shelf.monitor(ui);
+        ui.collapsing("Experiments · index and compare", |ui| self.shelf.ui(ui));
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Open video").clicked()
+                && let Some(f) = rfd::FileDialog::new().pick_file()
+            {
+                let result = (|| -> Result<()> {
+                    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+                    cmd.arg("video").arg(f);
+                    if !self.tracks.trim().is_empty() {
+                        let ids = self
+                            .tracks
+                            .trim()
+                            .split(',')
+                            .map(str::parse::<usize>)
+                            .collect::<Result<Vec<_>, _>>()?;
+                        anyhow::ensure!(
+                            (1..=2).contains(&ids.len()) && (ids.len() == 1 || ids[0] != ids[1]),
+                            "choose 1 or 2 distinct stream numbers"
+                        );
+                        cmd.arg("--tracks").arg(self.tracks.trim());
+                    }
+                    self.shelf.watch(&mut cmd)?;
+                    Ok(())
+                })();
+                if let Err(e) = result {
+                    self.report = e.to_string()
+                }
+            }
+            ui.label("Streams");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.tracks)
+                    .desired_width(64.)
+                    .hint_text("0,1"),
+            );
+            if ui.button("Trajectory / PLY / RRD").clicked()
+                && let Some(p) = rfd::FileDialog::new().pick_file()
+                && let Err(e) = replay(&p)
+            {
+                self.report = e.to_string()
+            }
+            if ui.button("Open bundle").clicked()
+                && let Some(p) = rfd::FileDialog::new().pick_folder()
+                && let Err(e) = replay(&p)
+            {
+                self.report = e.to_string()
+            }
+            if ui.button("Geometry").clicked()
+                && let Some(p) = rfd::FileDialog::new().pick_folder()
+                && let Err(e) = std::env::current_exe().and_then(|exe| {
+                    self.shelf.watch(std::process::Command::new(exe).arg("geometry").arg(p))
+                })
+            {
+                self.report = e.to_string()
+            }
+        });
+        ui.label("Ordered images or one calibrated video · local executables only · no upload");
+        ui.separator();
+        ui.heading("Reconstruction");
         ui.add_enabled_ui(self.worker.is_none(), |ui| {
             ui.horizontal(|ui| {
                 for (id, label) in REGISTRY {
                     ui.selectable_value(&mut self.provider, id, label);
                 }
             });
-            select(ui, "Image folder", &mut self.paths[0], true);
+            ui.add(
+                egui::DragValue::new(&mut self.timeout)
+                    .range(1..=86400)
+                    .prefix("Timeout per process (s) "),
+            );
+            if self.provider == Provider::Brush{
+                ui.label("Brush trains a static 3D Gaussian scene from registered photos. Orbit the result to inspect appearance. For camera poses and sparse points, open sparse/0 from the same run.");
+            }
+            if self.provider == Provider::Stella {
+                select(ui, "Single video", &mut self.paths[0], false)
+            } else {
+                select(ui, "Image folder", &mut self.paths[0], true)
+            }
             ui.horizontal(|ui| {
                 ui.label("New run folder");
                 ui.add(egui::TextEdit::singleline(&mut self.paths[1]).desired_width(490.));
@@ -126,6 +227,24 @@ impl eframe::App for Lab {
                     );
                     self.paths[1] = dir.join(name).to_string_lossy().into_owned();
                 }
+            });
+            if self.provider == Provider::Stella {
+                select(ui, "run_video_slam", &mut self.paths[2], false);
+                select(ui, "Calibrated YAML", &mut self.paths[3], false);
+                if ui.button("Run and open map").clicked() {
+                    self.start()
+                }
+                return;
+            }
+            ui.horizontal(|ui| {
+                for id in ["PINHOLE", "SIMPLE_RADIAL", "OPENCV_FISHEYE"] {
+                    ui.selectable_value(&mut self.camera, id.into(), id);
+                }
+                ui.checkbox(&mut self.gpu, "COLMAP GPU");
+            });
+            ui.horizontal(|ui| {
+                ui.label("Intrinsics (optional CSV)");
+                ui.text_edit_singleline(&mut self.params);
             });
             select(ui, "COLMAP executable", &mut self.paths[2], false);
             ui.horizontal(|ui| {
@@ -196,10 +315,15 @@ impl eframe::App for Lab {
             });
         ui.separator();
         ui.heading("Trajectory and geometry");
+        ui.add(
+            egui::DragValue::new(&mut self.tolerance_ms)
+                .range(0.0..=1000.)
+                .prefix("Pose pairing tolerance (ms) "),
+        );
         ui.label("Select TUM files or paste capture directories. Leave reference empty for residuals only.");
         select(ui, "Reference", &mut self.reference, false);
         select(ui, "Candidate", &mut self.candidate, false);
-        if ui.button("Evaluate exact time matches").clicked() {
+        if ui.button("Evaluate matched poses").clicked() {
             self.report = self.evaluate().unwrap_or_else(|e| format!("{e:#}"));
         }
         if ui
@@ -220,6 +344,7 @@ impl eframe::App for Lab {
             .unwrap_or_else(|e| format!("{e:#}"));
         }
         ui.monospace(&self.report);
+        });
     }
 }
 pub fn show(args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
@@ -233,8 +358,14 @@ pub fn show(args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
         Provider::Brush
     };
     let lab = Lab {
+        tracks: String::new(),
+        shelf: Default::default(),
         paths,
         provider,
+        gpu: false,
+        params: String::new(),
+        camera: "PINHOLE".into(),
+        timeout: 3600,
         quality: "low".into(),
         steps: 1000,
         res: 512,
@@ -243,6 +374,7 @@ pub fn show(args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
         rx: None,
         lines: Default::default(),
         artifact: None,
+        tolerance_ms: 0.,
         reference: String::new(),
         candidate: String::new(),
         report: String::new(),
@@ -253,7 +385,14 @@ pub fn show(args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
             .with_icon(rimescope_rerun::window::icon()?),
         ..Default::default()
     };
-    eframe::run_native("RimeScope Lab", opt, Box::new(move |_| Ok(Box::new(lab))))
-        .map_err(|e| anyhow::anyhow!("{e}"))
-        .context("research window")
+    eframe::run_native(
+        "RimeScope Lab",
+        opt,
+        Box::new(move |cc| {
+            cc.egui_ctx.set_theme(egui::Theme::Dark);
+            Ok(Box::new(lab))
+        }),
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))
+    .context("research window")
 }

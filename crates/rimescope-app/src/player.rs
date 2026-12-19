@@ -51,6 +51,8 @@ struct Player {
     map: Mapping,
     summary: String,
     job: Option<Receiver<String>>,
+    bookmark_job: Option<Receiver<Result<Option<i64>>>>,
+    bookmark_note: String,
     status: String,
 }
 impl Player {
@@ -100,7 +102,44 @@ impl Player {
             }
         });
     }
+    fn bookmark_io(&mut self, path: std::path::PathBuf, save: bool) {
+        let (tx, rx) = mpsc::channel();
+        let movie = self.movie.clone();
+        let us = self.us;
+        self.playing = false;
+        self.bookmark_note = "Checking video identity…".into();
+        self.bookmark_job = Some(rx);
+        thread::spawn(move || {
+            let result = if save {
+                movie.bookmark(&path, us).map(|_| None)
+            } else {
+                movie.restore(&path).map(Some)
+            };
+            let _ = tx.send(result);
+        });
+    }
     fn tick(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.bookmark_job {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(75))
+                }
+                result => {
+                    self.bookmark_job = None;
+                    self.bookmark_note = match result {
+                        Ok(Ok(Some(t))) => {
+                            self.playing = false;
+                            self.seek = (t - 10).max(0) as f64 / 1e6;
+                            self.jump();
+                            format!("Bookmark target {:.6} s", t as f64 / 1e6)
+                        }
+                        Ok(Ok(None)) => "Bookmark saved".into(),
+                        Ok(Err(e)) => format!("Bookmark: {e:#}"),
+                        Err(_) => "Bookmark worker stopped".into(),
+                    };
+                }
+            }
+        }
         if let Some(job) = &self.job {
             match job.try_recv() {
                 Ok(s) => {
@@ -488,6 +527,33 @@ impl eframe::App for Player {
                     }
                 });
             }
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(self.bookmark_job.is_none(), |ui| {
+                    ui.horizontal(|ui| {
+                        if self.movie.video.len() == 2 && ui.button("Swap eyes").clicked() {
+                            let m = Arc::make_mut(&mut self.movie);
+                            m.video.reverse();
+                            m.dimensions.reverse();
+                            self.textures.clear();
+                            self.seek = self.us as f64 / 1e6;
+                            self.jump();
+                        }
+                        if ui.button("Save bookmark").clicked()
+                            && let Some(out) = rfd::FileDialog::new()
+                                .set_file_name("frame.json")
+                                .save_file()
+                        {
+                            self.bookmark_io(out, true);
+                        }
+                        if ui.button("Load bookmark").clicked()
+                            && let Some(file) = rfd::FileDialog::new().pick_file()
+                        {
+                            self.bookmark_io(file, false);
+                        }
+                    })
+                });
+                ui.label(&self.bookmark_note);
+            });
             let n = self.movie.video.len();
             let size = (ui.available_width() / n as f32 - 12.)
                 .clamp(120., (ui.ctx().content_rect().height() * 0.41).max(140.));
@@ -512,10 +578,25 @@ pub fn run(path: &Path, config: Vec<String>) -> Result<()> {
     let begin = Instant::now();
     let playback = config == ["--audit-playback"];
     let auditing = (1..=2).contains(&config.len()) && config[0] == "--audit-seeks";
-    let movie = Arc::new(rimescope_io::movie::open_indexed(
+    let selection = if let [flag, list] = config.as_slice()
+        && flag == "--tracks"
+    {
+        list.split(',')
+            .map(str::parse)
+            .collect::<Result<Vec<usize>, _>>()?
+    } else {
+        vec![]
+    };
+    let movie = Arc::new(rimescope_io::movie::open_tracks(
         path,
         auditing || playback,
+        &selection,
     )?);
+    let config = if !selection.is_empty() {
+        vec![]
+    } else {
+        config
+    };
     let success = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let audit = auditing
         .then(|| seek::Audit::new(&movie, success.clone(), config.get(1).map(Path::new)))
@@ -573,6 +654,8 @@ pub fn run(path: &Path, config: Vec<String>) -> Result<()> {
         map,
         summary: String::new(),
         job: None,
+        bookmark_job: None,
+        bookmark_note: String::new(),
         status: String::new(),
     };
     if let Some(a) = &p.audit {

@@ -1,0 +1,146 @@
+//! Edge positions are local to the 480x240 crop. Coordinates follow the reference only.
+use anyhow::{Context, Result, ensure};
+use rimescope_core::Scene;
+use serde_json::{Value, json};
+type Edge = (f64, f64, f64);
+fn sample(rgb: &[u8], [x, y, m]: [f64; 3]) -> Option<Edge> {
+    if rgb.len() != 480 * 240 * 3
+        || !(32.0..448.).contains(&x)
+        || !(45.0..195.).contains(&y)
+        || m.abs() > 1.
+    {
+        return None;
+    }
+    let mut sides = [(0., 0., 0.); 2];
+    for (s, sign) in sides.iter_mut().zip([-1., 1.]) {
+        let mut points = vec![];
+        for j in 5..=24 {
+            let dx = sign * j as f64;
+            let l = |dy: f64| {
+                let i = ((y + dx * m + dy).round() as usize * 480 + (x + dx).round() as usize) * 3;
+                0.299 * rgb[i] as f64 + 0.587 * rgb[i + 1] as f64 + 0.114 * rgb[i + 2] as f64
+            };
+            let (d, g) = (-16..=16)
+                .map(|d| {
+                    let d = d as f64;
+                    (d, l(d + 1.) - l(d - 1.))
+                })
+                .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))?;
+            if g.abs() >= 12. {
+                points.push((dx, d, g, l(d + 3.)))
+            }
+        }
+        if points.len() < 12 {
+            return None;
+        }
+        let n = points.len() as f64;
+        let mean = |f: fn(&(f64, f64, f64, f64)) -> f64| points.iter().map(f).sum::<f64>() / n;
+        let (a, b) = (mean(|p| p.0), mean(|p| p.1));
+        let slope = (mean(|p| p.0 * p.1) - a * b) / (mean(|p| p.0 * p.0) - a * a);
+        if slope.abs() > 0.5
+            || points
+                .iter()
+                .filter(|p| (p.1 - b - slope * (p.0 - a)).abs() < 2.)
+                .count()
+                < 12
+        {
+            return None;
+        }
+        *s = (b - slope * a, mean(|p| p.2), mean(|p| p.3));
+    }
+    let [l, r] = sides;
+    (l.1 * r.1 > 80.).then_some((
+        (r.0 - l.0) / (1. + m * m).sqrt(),
+        (l.2 + r.2) / 2.,
+        (l.1.abs() + r.1.abs()) / 2.,
+    ))
+}
+fn dist(mut v: Vec<f64>) -> Value {
+    if v.is_empty() {
+        return Value::Null;
+    }
+    v.sort_by(f64::total_cmp);
+    json!({"n":v.len(),"p50":v[(v.len()-1)/2],"p95":v[(v.len()-1)*95/100]})
+}
+pub fn score(pair: &[Scene; 2], ann: &Value, source: &str, crop: [usize; 2]) -> Result<Value> {
+    ensure!(
+        ann["source"] == source && ann["crop"] == json!(crop) && ann["version"] == 1,
+        "annotation identity"
+    );
+    let mut rows = vec![];
+    let mut prev = None;
+    let mut run = [0; 2];
+    let mut longest = run;
+    let mut bins = std::collections::BTreeMap::<String, [Vec<f64>; 2]>::new();
+    let mut brightness: [Vec<f64>; 2] = Default::default();
+    for (i, f) in pair[0].frames.iter().enumerate() {
+        let frame = f.index;
+        let a = &ann["frames"][frame.to_string()];
+        let mut metrics = [Value::Null, Value::Null];
+        if a["visible"] == true {
+            let line =
+                serde_json::from_value::<[f64; 3]>(a["line"].clone()).context("line x,y,slope")?;
+            let hits = pair
+                .each_ref()
+                .map(|s| s.preview.get(i).and_then(|b| sample(b, line)));
+            if let [Some(l), Some(r)] = hits {
+                let key = format!("{}:{}", a["label"], a["pitch"]);
+                let lum = [l.1, r.1];
+                for (k, (step, _, contrast)) in [l, r].into_iter().enumerate() {
+                    for bin in ["all", &key] {
+                        bins.entry(bin.into()).or_default()[k].push(step.abs());
+                    }
+                    let flicker =
+                        prev.as_ref()
+                            .and_then(|(j, old, tag): &(i64, [f64; 2], String)| {
+                                (*j + 1 == frame && tag == &key).then_some((lum[k] - old[k]).abs())
+                            });
+                    if let Some(v) = flicker {
+                        brightness[k].push(v)
+                    }
+                    run[k] = if step.abs() > 3. { run[k] + 1 } else { 0 };
+                    longest[k] = longest[k].max(run[k]);
+                    metrics[k] =
+                        json!({"normal_px":step,"contrast":contrast,"aligned_luma_delta":flicker});
+                }
+                prev = Some((frame, lum, key));
+            }
+        }
+        if metrics[0].is_null() {
+            prev = None;
+            run = [0; 2]
+        }
+        rows.push(json!({"frame":frame,"annotation":a,"metrics":metrics}));
+    }
+    let counts = bins.get("all").map_or(0, |v| v[0].len());
+    let stats = bins
+        .into_iter()
+        .map(|(k, v)| (k, v.map(dist)))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    Ok(
+        json!({"source":source,"crop":crop,"paired":counts,"total":rows.len(),"longest_over_3":longest,"absolute_px":stats,"luma_change":brightness.map(dist),"rows":rows}),
+    )
+}
+#[test]
+fn slope_step_missing_and_occlusion() {
+    let mut p = vec![0; 480 * 240 * 3];
+    assert!(sample(&p, [240., 120., 0.]).is_none());
+    for gap in [0, 7] {
+        for (i, v) in p.chunks_mut(3).enumerate() {
+            let x = i % 480;
+            v.fill(if i / 480 >= 60 + x / 4 + gap * usize::from(x >= 240) {
+                220
+            } else {
+                0
+            })
+        }
+        let Some((d, ..)) = sample(&p, [240., 120., 0.25]) else {
+            panic!()
+        };
+        assert!((d - gap as f64 / 1.0625_f64.sqrt()).abs() < 1.);
+        for v in p.chunks_mut(1440) {
+            v[720..].fill(0);
+        }
+        assert!(sample(&p, [240., 120., 0.25]).is_none());
+    }
+}
