@@ -13,6 +13,7 @@ use std::{
 };
 type Task = thread::JoinHandle<Result<PathBuf>>;
 struct Lab {
+    tracks: String,
     shelf: crate::shelf::Shelf,
     provider: Provider,
     gpu: bool,
@@ -128,14 +129,72 @@ impl Lab {
 }
 impl eframe::App for Lab {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        ui.add(
-            egui::DragValue::new(&mut self.tolerance_ms)
-                .range(0.0..=1000.)
-                .prefix("Pose pairing tolerance (ms) "),
-        );
+        egui::ScrollArea::vertical().id_salt("lab").show(ui,|ui|{
+        ui.spacing_mut().item_spacing=egui::vec2(9.,8.);
+        ui.spacing_mut().button_padding=egui::vec2(9.,5.);
+        ui.add_space(8.);
         ui.heading("RimeScope   /   Local research");
         ui.collapsing("Experiments · index and compare", |ui| self.shelf.ui(ui));
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Open video").clicked()
+                && let Some(f) = rfd::FileDialog::new().pick_file()
+            {
+                let result = (|| -> Result<()> {
+                    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+                    cmd.arg("video").arg(f);
+                    if !self.tracks.trim().is_empty() {
+                        let ids = self
+                            .tracks
+                            .trim()
+                            .split(',')
+                            .map(str::parse::<usize>)
+                            .collect::<Result<Vec<_>, _>>()?;
+                        anyhow::ensure!(
+                            (1..=2).contains(&ids.len()) && (ids.len() == 1 || ids[0] != ids[1]),
+                            "choose 1 or 2 distinct stream numbers"
+                        );
+                        cmd.arg("--tracks").arg(self.tracks.trim());
+                    }
+                    cmd.spawn()?;
+                    Ok(())
+                })();
+                if let Err(e) = result {
+                    self.report = e.to_string()
+                }
+            }
+            ui.label("Streams");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.tracks)
+                    .desired_width(64.)
+                    .hint_text("0,1"),
+            );
+            if ui.button("Trajectory / PLY / RRD").clicked()
+                && let Some(p) = rfd::FileDialog::new().pick_file()
+                && let Err(e) = replay(&p)
+            {
+                self.report = e.to_string()
+            }
+            if ui.button("Open bundle").clicked()
+                && let Some(p) = rfd::FileDialog::new().pick_folder()
+                && let Err(e) = replay(&p)
+            {
+                self.report = e.to_string()
+            }
+            if ui.button("Geometry").clicked()
+                && let Some(p) = rfd::FileDialog::new().pick_folder()
+                && let Err(e) = std::env::current_exe().and_then(|exe| {
+                    std::process::Command::new(exe)
+                        .arg("geometry")
+                        .arg(p)
+                        .spawn()
+                })
+            {
+                self.report = e.to_string()
+            }
+        });
         ui.label("Ordered images or one calibrated video · local executables only · no upload");
+        ui.separator();
+        ui.heading("Reconstruction");
         ui.add_enabled_ui(self.worker.is_none(), |ui| {
             ui.horizontal(|ui| {
                 for (id, label) in REGISTRY {
@@ -255,10 +314,15 @@ impl eframe::App for Lab {
             });
         ui.separator();
         ui.heading("Trajectory and geometry");
+        ui.add(
+            egui::DragValue::new(&mut self.tolerance_ms)
+                .range(0.0..=1000.)
+                .prefix("Pose pairing tolerance (ms) "),
+        );
         ui.label("Select TUM files or paste capture directories. Leave reference empty for residuals only.");
         select(ui, "Reference", &mut self.reference, false);
         select(ui, "Candidate", &mut self.candidate, false);
-        if ui.button("Evaluate exact time matches").clicked() {
+        if ui.button("Evaluate matched poses").clicked() {
             self.report = self.evaluate().unwrap_or_else(|e| format!("{e:#}"));
         }
         if ui
@@ -279,6 +343,7 @@ impl eframe::App for Lab {
             .unwrap_or_else(|e| format!("{e:#}"));
         }
         ui.monospace(&self.report);
+        });
     }
 }
 pub fn show(args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
@@ -292,6 +357,7 @@ pub fn show(args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
         Provider::Brush
     };
     let lab = Lab {
+        tracks: String::new(),
         shelf: Default::default(),
         paths,
         provider,
@@ -318,7 +384,14 @@ pub fn show(args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
             .with_icon(rimescope_rerun::window::icon()?),
         ..Default::default()
     };
-    eframe::run_native("RimeScope Lab", opt, Box::new(move |_| Ok(Box::new(lab))))
-        .map_err(|e| anyhow::anyhow!("{e}"))
-        .context("research window")
+    eframe::run_native(
+        "RimeScope Lab",
+        opt,
+        Box::new(move |cc| {
+            cc.egui_ctx.set_theme(egui::Theme::Dark);
+            Ok(Box::new(lab))
+        }),
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))
+    .context("research window")
 }

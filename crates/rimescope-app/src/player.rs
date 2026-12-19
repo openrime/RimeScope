@@ -488,6 +488,38 @@ impl eframe::App for Player {
                     }
                 });
             }
+            ui.horizontal(|ui| {
+                if self.movie.video.len() == 2 && ui.button("Swap eyes").clicked() {
+                    let m = Arc::make_mut(&mut self.movie);
+                    m.video.reverse();
+                    m.dimensions.reverse();
+                    self.textures.clear();
+                    self.seek = self.us as f64 / 1e6;
+                    self.jump();
+                }
+                if ui.button("Save bookmark").clicked()
+                    && let Some(out) = rfd::FileDialog::new()
+                        .set_file_name("frame.json")
+                        .save_file()
+                {
+                    self.status = self
+                        .movie
+                        .bookmark(&out, self.us)
+                        .map_or_else(|e| e.to_string(), |_| "Bookmark saved".into());
+                }
+                if ui.button("Load bookmark").clicked()
+                    && let Some(file) = rfd::FileDialog::new().pick_file()
+                {
+                    match self.movie.restore(&file) {
+                        Ok(t) => {
+                            self.playing = false;
+                            self.seek = (t - 10).max(0) as f64 / 1e6;
+                            self.jump();
+                        }
+                        Err(e) => self.status = e.to_string(),
+                    }
+                }
+            });
             let n = self.movie.video.len();
             let size = (ui.available_width() / n as f32 - 12.)
                 .clamp(120., (ui.ctx().content_rect().height() * 0.41).max(140.));
@@ -512,10 +544,25 @@ pub fn run(path: &Path, config: Vec<String>) -> Result<()> {
     let begin = Instant::now();
     let playback = config == ["--audit-playback"];
     let auditing = (1..=2).contains(&config.len()) && config[0] == "--audit-seeks";
-    let movie = Arc::new(rimescope_io::movie::open_indexed(
+    let selection = if let [flag, list] = config.as_slice()
+        && flag == "--tracks"
+    {
+        list.split(',')
+            .map(str::parse)
+            .collect::<Result<Vec<usize>, _>>()?
+    } else {
+        vec![]
+    };
+    let movie = Arc::new(rimescope_io::movie::open_tracks(
         path,
         auditing || playback,
+        &selection,
     )?);
+    let config = if !selection.is_empty() {
+        vec![]
+    } else {
+        config
+    };
     let success = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let audit = auditing
         .then(|| seek::Audit::new(&movie, success.clone(), config.get(1).map(Path::new)))

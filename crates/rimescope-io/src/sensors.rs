@@ -67,6 +67,29 @@ impl Sensors {
         })
     }
 }
+fn valid_profile(v: &serde_json::Value) -> bool {
+    v.is_object()
+        && (v.get("version").is_none() || v["version"] == 1)
+        && [
+            "current",
+            "target",
+            "gyro",
+            "accel",
+            "gps9",
+            "exposure_seconds",
+        ]
+        .iter()
+        .any(|k| v[*k].as_str().is_some_and(|s| s.len() == 4))
+}
+#[test]
+fn reject_unknown_version() {
+    assert!(valid_profile(
+        &serde_json::json!({"gyro":"RATE","version":1})
+    ));
+    assert!(!valid_profile(
+        &serde_json::json!({"gyro":"RATE","version":2})
+    ));
+}
 fn profile(path: &Path) -> Result<Option<serde_json::Value>> {
     let ext = path
         .extension()
@@ -83,7 +106,11 @@ fn profile(path: &Path) -> Result<Option<serde_json::Value>> {
         return Ok(None);
     }
     let v: serde_json::Value = serde_json::from_reader(File::open(&file)?)?;
-    ensure!(v.is_object(), "Invalid sensor profile {}", file.display());
+    ensure!(
+        valid_profile(&v),
+        "Invalid or unsupported sensor profile {}",
+        file.display()
+    );
     Ok(Some(v))
 }
 pub fn load(path: &Path) -> Result<Sensors> {
@@ -121,6 +148,7 @@ fn mapped(movie: &Movie, p: &serde_json::Value) -> Result<Sensors> {
     let mut file = File::open(&movie.path)?;
     let mut out = Sensors::new("GPMF · mapped".into());
     let mut bad = 0;
+    let mut estimated = 0;
     let mut gps_clock = None;
     for packet in &movie.packets {
         let Ok(fields) = read(&mut file, packet) else {
@@ -183,6 +211,9 @@ fn mapped(movie: &Movie, p: &serde_json::Value) -> Result<Sensors> {
                 bad += 1;
                 continue;
             }
+            if times.is_none() {
+                estimated += 1;
+            }
             for (i, row) in f.bytes.chunks_exact(f.width).enumerate() {
                 let mut v = [0.; 4];
                 for (x, b) in v.iter_mut().zip(row.as_chunks::<4>().0) {
@@ -199,6 +230,14 @@ fn mapped(movie: &Movie, p: &serde_json::Value) -> Result<Sensors> {
             }
         }
     }
+    out.camera.push_str(&format!(
+        " · profile {} · {estimated} PTS-estimated motion samples · GPS/exposure use packet PTS",
+        if p.get("version").is_some() {
+            "v1"
+        } else {
+            "legacy"
+        }
+    ));
     if bad > 0 {
         out.camera
             .push_str(&format!(" · {bad} bad packets/fields skipped"))
