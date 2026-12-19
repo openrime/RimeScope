@@ -59,7 +59,11 @@ fn annotation_needs_two_reference_points() -> anyhow::Result<()> {
     assert!(lines(&m, "s", [20, 30]).is_err());
     Ok(())
 }
+#[path = "annotations.rs"]
+mod annotations;
 struct Wipe {
+    annotations: annotations::Annotations,
+    visual: bool,
     source: String,
     marks: Vec<Mark>,
     status: String,
@@ -74,7 +78,7 @@ struct Wipe {
 }
 impl eframe::App for Wipe {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        let [a, b] = &self.scenes;
+        let a = &self.scenes[0];
         let n = a.frames.len();
         ui.heading(format!(
             "A {}    B {}   ·   {}",
@@ -103,6 +107,14 @@ impl eframe::App for Wipe {
             if ui.button("B").clicked() {
                 self.x = 0;
             }
+            if ui.button("Prev").clicked() {
+                self.playing = false;
+                self.i = self.i.saturating_sub(1);
+            }
+            if ui.button("Next").clicked() {
+                self.playing = false;
+                self.i = (self.i + 1).min(n - 1);
+            }
             if ui.button("Split").clicked() {
                 self.x = 240;
             }
@@ -128,7 +140,15 @@ impl eframe::App for Wipe {
             a.video_ns[i] as f64 * 1e-9
         ));
         let frame = a.frames[i].index;
-        if self.crop.is_some() {
+        if self.visual {
+            ui.colored_label(
+                egui::Color32::YELLOW,
+                "Visual only · camera poses may differ · measurements disabled",
+            );
+        } else if let Some(crop) = self.crop {
+            if !self.playing {
+                self.annotate(ui, frame, crop);
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!(
                     "Right-click a static edge · {} marks",
@@ -149,13 +169,12 @@ impl eframe::App for Wipe {
                     .button("Save reference lines")
                     .on_hover_text("Select A and mark two endpoints per frame")
                     .clicked()
-                    && let Some(crop) = self.crop
                     && let Some(p) = rfd::FileDialog::new()
                         .set_file_name("lines.json")
                         .save_file()
                 {
                     self.status = (|| -> anyhow::Result<()> {
-                        let doc = lines(&self.marks, &self.source, crop)?;
+                        let doc = self.annotations.document(&self.marks, &self.source, crop)?;
                         serde_json::to_writer_pretty(std::fs::File::create_new(p)?, &doc)?;
                         Ok(())
                     })()
@@ -164,6 +183,7 @@ impl eframe::App for Wipe {
                 ui.label(&self.status);
             });
         }
+        let [a, b] = &self.scenes;
         let mut pixels = b.preview[i].clone();
         for (l, r) in pixels
             .as_chunks_mut::<1440>()
@@ -186,7 +206,20 @@ impl eframe::App for Wipe {
             egui::Image::new((tex.id(), egui::vec2(width, width / 2.)))
                 .sense(egui::Sense::click_and_drag()),
         );
-        if let Some([x, y]) = self.crop {
+        if !self.visual
+            && let Some([x, y]) = self.crop
+        {
+            if let Some(v) = self.annotations.saved.get(&frame)
+                && v["visible"] == true
+                && let Ok([cx, cy, m]) = serde_json::from_value::<[f32; 3]>(v["line"].clone())
+            {
+                let pt =
+                    |dx: f32| response.rect.min + egui::vec2(cx + dx, cy + m * dx) * (width / 480.);
+                ui.painter().line_segment(
+                    [pt(-24.), pt(24.)],
+                    egui::Stroke::new(1.5, egui::Color32::GREEN),
+                );
+            }
             if response.secondary_clicked()
                 && let Some(p) = response.interact_pointer_pos()
             {
@@ -224,6 +257,7 @@ pub fn show(
     labels: [String; 2],
     crop: Option<[usize; 2]>,
     source: String,
+    visual: bool,
 ) -> anyhow::Result<()> {
     eframe::run_native(
         "RimeScope · Wipe",
@@ -232,6 +266,8 @@ pub fn show(
             cc.egui_ctx.set_theme(egui::Theme::Dark);
             Ok(Box::new(Wipe {
                 scenes,
+                visual,
+                annotations: Default::default(),
                 labels,
                 crop,
                 i: 0,

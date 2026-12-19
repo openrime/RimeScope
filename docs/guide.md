@@ -161,3 +161,11 @@ Example batch file
 ```json
 [{"images":"photos","output":"run-a","colmap":"bin/colmap.exe","camera":"SIMPLE_RADIAL","gpu":false,"timeout_s":600}]
 ```
+
+### Reviewing changed camera poses
+
+For synchronized inspection run `rimescope compare --research --visual-only --wipe ROOT A B X Y` or use the ERP visual-only checkbox in Lab. The recordings still need matching source identity, source frames, clocks, camera keys, resolution and display timestamps. Pose changes disable measurements. Quantitative comparison requires both experiments to render the same output camera.
+
+In strict Wipe mode, pause and select A. Use Prev and Next to select a frame. Enter an entity name and pitch group, right-click two endpoints and choose Apply. Use one entity per frame in a file and separate files for simultaneous edges. Occluded explicitly excludes that frame. Clear frame removes the record. Save reference lines writes a new JSON file. Load lines in an empty review restores classifications and line geometry. Apply after editing. CSV only exports pending clicks.
+
+Scores distinguish unmarked frames, explicit occlusion, other exclusions, visible lines and paired detections. Avoid interpreting a low error as improvement when the paired population shrinks.

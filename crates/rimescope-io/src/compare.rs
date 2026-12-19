@@ -18,7 +18,7 @@ pub fn identity(path: &Path) -> Result<(String, String)> {
     };
     Ok((hash("source")?, hash("map_sha256")?))
 }
-fn aligned(a: &Scene, b: &Scene) -> bool {
+fn aligned(a: &Scene, b: &Scene, visual_only: bool) -> bool {
     a.clock == "panorama-pts-end-v1"
         && a.clock == b.clock
         && (1..=180).contains(&a.frames.len())
@@ -28,8 +28,8 @@ fn aligned(a: &Scene, b: &Scene) -> bool {
             .zip(&b.frames)
             .all(|(x, y)| x.index == y.index && x.timing.is_some() && x.timing == y.timing)
         && !a.erp.centers.is_empty()
-        && a.erp.centers == b.erp.centers
-        && a.erp.axes == b.erp.axes
+        && a.erp.centers.keys().eq(b.erp.centers.keys())
+        && (visual_only || (a.erp.centers == b.erp.centers && a.erp.axes == b.erp.axes))
 }
 fn validate(a: &(String, String), b: &(String, String), research: bool) -> Result<()> {
     ensure!(a.0 == b.0, "source mismatch");
@@ -55,13 +55,30 @@ pub fn pair(
     crop: Option<[usize; 2]>,
     research: bool,
 ) -> Result<([Scene; 2], [String; 2])> {
+    read_pair(paths, root, crop, research, false)
+}
+/// For visual inspection only. Quantitative callers must use pair.
+pub fn visual_pair(
+    paths: [&Path; 2],
+    root: &Path,
+    crop: Option<[usize; 2]>,
+) -> Result<([Scene; 2], [String; 2])> {
+    read_pair(paths, root, crop, true, true)
+}
+fn read_pair(
+    paths: [&Path; 2],
+    root: &Path,
+    crop: Option<[usize; 2]>,
+    research: bool,
+    visual_only: bool,
+) -> Result<([Scene; 2], [String; 2])> {
     let ids = identity(paths[0])?;
     let other = identity(paths[1])?;
     validate(&ids, &other, research)?;
     println!("A={} B={}", ids.1, other.1);
     let mut scenes = [crate::load(paths[0])?, crate::load(paths[1])?];
     ensure!(
-        aligned(&scenes[0], &scenes[1]),
+        aligned(&scenes[0], &scenes[1], visual_only),
         "clock, frame or camera mismatch"
     );
     let mut size = None;
@@ -132,10 +149,15 @@ fn rejects_shifted_clock_and_different_pose_keys() {
     };
     let a = scene();
     let mut b = scene();
-    assert!(aligned(&a, &b));
+    assert!(aligned(&a, &b, false));
+    b.erp.centers.insert(7, [1., 2., 3.]);
+    assert!(!aligned(&a, &b, false));
+    assert!(aligned(&a, &b, true));
     b.frames[0].timing = Some([2; 5]);
-    assert!(!aligned(&a, &b));
+    assert!(!aligned(&a, &b, true));
+    assert!(!aligned(&a, &b, false));
     b = scene();
     b.erp.centers.clear();
-    assert!(!aligned(&a, &b));
+    assert!(!aligned(&a, &b, true));
+    assert!(!aligned(&a, &b, false));
 }
