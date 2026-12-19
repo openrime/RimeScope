@@ -380,7 +380,7 @@ pub fn stella(
             "-select_streams",
             "v",
             "-show_entries",
-            "stream=index",
+            "stream=index,nb_frames",
             "-of",
             "csv=p=0",
         ])
@@ -397,7 +397,13 @@ pub fn stella(
     );
     fs::create_dir(&output)?;
     let root = std::path::absolute(output)?;
-    let mut meta = json!({"version":1,"provider":"stella_vslam","input_sha256":digest(&movie)?,"config_sha256":digest(&config)?,"exe_sha256":digest(&exe)?,"timeout_s":timeout});
+    let frame_count = std::str::from_utf8(&streams.stdout)?
+        .trim()
+        .split(',')
+        .nth(1)
+        .and_then(|n| n.parse::<u64>().ok())
+        .filter(|n| *n > 0);
+    let mut meta = json!({"version":1,"frames":frame_count,"provider":"stella_vslam","time_origin":"video_start","input_sha256":digest(&movie)?,"config_sha256":digest(&config)?,"exe_sha256":digest(&exe)?,"timeout_s":timeout});
     fs::write(root.join("inputs.json"), serde_json::to_vec_pretty(&meta)?)?;
     let start = Instant::now();
     let result = (|| -> Result<PathBuf> {
@@ -408,6 +414,8 @@ pub fn stella(
                 .arg("-c")
                 .arg(config)
                 .args([
+                    "--start-timestamp",
+                    "0",
                     "--without-vocab",
                     "--viewer",
                     "none",
@@ -445,6 +453,15 @@ pub fn stella(
         }
         ply.flush()?;
         meta["poses"] = json!(pts.len());
+        meta["first_pose_ns"] = json!(pts[0].ns);
+        meta["last_pose_ns"] = json!(pts[pts.len() - 1].ns);
+        meta["pose_fraction"] = json!(frame_count.map(|n| pts.len() as f64 / n as f64));
+        log(format!(
+            "{} poses / {} input frames, {} map points",
+            pts.len(),
+            frame_count.map_or_else(|| "unknown".into(), |n| n.to_string()),
+            points.len()
+        ));
         meta["points"] = json!(points.len());
         meta["seconds"] = json!(start.elapsed().as_secs_f64());
         meta["artifact"] = json!("trajectory.tum");
