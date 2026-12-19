@@ -56,6 +56,22 @@ fn main() -> Result<()> {
         println!("Ready {}", out.display());
         return Ok(());
     }
+    if path == std::path::Path::new("edges") {
+        let a: Vec<_> = args.map(std::path::PathBuf::from).collect();
+        anyhow::ensure!(a.len() == 5, "edges ROOT A B ANNOTATIONS NEW_JSON");
+        let ann: serde_json::Value = serde_json::from_slice(&std::fs::read(&a[3])?)?;
+        let crop = serde_json::from_value(ann["crop"].clone())?;
+        let (pair, models) = rimescope_io::compare::pair([&a[1], &a[2]], &a[0], Some(crop), true)?;
+        let mut report = rimescope_io::edges::score(
+            &pair,
+            &ann,
+            &rimescope_io::compare::identity(&a[1])?.0,
+            crop,
+        )?;
+        report["models"] = serde_json::json!(models);
+        serde_json::to_writer(std::fs::File::create_new(&a[4])?, &report)?;
+        return Ok(());
+    }
     if path == std::path::Path::new("score") {
         let a: Vec<_> = args.map(std::path::PathBuf::from).collect();
         anyhow::ensure!(a.len() == 8, "score ROOT A B X Y FIRST LAST NEW_JSON");

@@ -11182,6 +11182,7 @@ dependencies = [
  "rimescope-core",
  "rimescope-io",
  "rimescope-rerun",
+ "serde_json",
 ]
 
 [[package]]
