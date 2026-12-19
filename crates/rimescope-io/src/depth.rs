@@ -163,3 +163,37 @@ fn reject_wrong_depth_identity_and_pixels() -> Result<()> {
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+// Opt-in hardware test. Keep the provider, input data and diagnostics outside the repository.
+#[test]
+#[ignore = "requires an external depth provider with streamed progress and a local request"]
+fn cancel_after_depth_progress() -> Result<()> {
+    use std::sync::atomic::Ordering;
+    let exe = std::env::var("RIMESCOPE_DEPTH_EXE")?;
+    let request = std::env::var("RIMESCOPE_DEPTH_REQUEST")?;
+    let output = PathBuf::from(std::env::var("RIMESCOPE_DEPTH_NEW_OUTPUT")?);
+    let stop = AtomicBool::new(false);
+    let result = run(
+        Path::new(&exe),
+        Path::new(&request),
+        &output,
+        120,
+        &stop,
+        |line| {
+            if !line.starts_with("Running ") {
+                eprintln!("Cancelling at provider output: {line}");
+                stop.store(true, Ordering::Release);
+            }
+        },
+    );
+    ensure!(
+        stop.load(Ordering::Acquire) && result.is_err_and(|e| e.to_string() == "cancelled"),
+        "expected cancellation after provider output"
+    );
+    ensure!(
+        !output.join("run.json").exists()
+            && fs::read_to_string(output.join("failure.txt"))? == "cancelled",
+        "cancelled work must not be published"
+    );
+    Ok(())
+}
