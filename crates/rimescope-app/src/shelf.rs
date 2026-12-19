@@ -6,6 +6,7 @@ pub struct Shelf {
     root: PathBuf,
     rows: Vec<serde_json::Value>,
     filter: String,
+    visual_only: bool,
     picked: [Option<usize>; 2],
     status: String,
     viewers: Vec<std::thread::JoinHandle<anyhow::Result<()>>>,
@@ -51,6 +52,10 @@ impl Shelf {
             }
             ui.label("Filter");
             ui.text_edit_singleline(&mut self.filter);
+            ui.checkbox(
+                &mut self.visual_only,
+                "ERP visual only (allow different poses)",
+            );
             if ui.button("Compare A / B").clicked() {
                 self.status = match self.launch() {
                     Ok(()) => "Opening comparison".into(),
@@ -167,7 +172,11 @@ impl Shelf {
         let mut cmd = std::process::Command::new(std::env::current_exe()?);
         cmd.arg(kind);
         if kind == "compare" {
-            cmd.arg("--research").arg("--wipe").arg(&self.root);
+            cmd.arg("--research");
+            if self.visual_only {
+                cmd.arg("--visual-only");
+            }
+            cmd.arg("--wipe").arg(&self.root);
         }
         for r in [a, b] {
             cmd.arg(self.root.join(r["name"].as_str().unwrap_or_default()));

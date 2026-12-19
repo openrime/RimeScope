@@ -67,6 +67,22 @@ pub fn score(pair: &[Scene; 2], ann: &Value, source: &str, crop: [usize; 2]) -> 
         ann["source"] == source && ann["crop"] == json!(crop) && ann["version"] == 1,
         "annotation identity"
     );
+    let frames = ann["frames"].as_object().context("missing annotations")?;
+    ensure!(
+        frames
+            .keys()
+            .all(|f| pair[0].frames.iter().any(|row| row.index.to_string() == *f)),
+        "annotation outside this window"
+    );
+    ensure!(
+        frames.values().all(|v| v["visible"].is_boolean()),
+        "missing visibility"
+    );
+    let occluded = frames
+        .values()
+        .filter(|v| v["visible"] == false && v["reason"] == "occluded")
+        .count();
+    let visible = frames.values().filter(|v| v["visible"] == true).count();
     let mut rows = vec![];
     let mut prev = None;
     let mut run = [0; 2];
@@ -85,6 +101,14 @@ pub fn score(pair: &[Scene; 2], ann: &Value, source: &str, crop: [usize; 2]) -> 
                 .map(|s| s.preview.get(i).and_then(|b| sample(b, line)));
             if let [Some(l), Some(r)] = hits {
                 let key = format!("{}:{}", a["label"], a["pitch"]);
+                if !prev
+                    .as_ref()
+                    .is_some_and(|(last, _, tag): &(i64, [f64; 2], String)| {
+                        *last + 1 == frame && tag == &key
+                    })
+                {
+                    run = [0; 2];
+                }
                 let lum = [l.1, r.1];
                 for (k, (step, _, contrast)) in [l, r].into_iter().enumerate() {
                     for bin in ["all", &key] {
@@ -118,7 +142,7 @@ pub fn score(pair: &[Scene; 2], ann: &Value, source: &str, crop: [usize; 2]) -> 
         .map(|(k, v)| (k, v.map(dist)))
         .collect::<std::collections::BTreeMap<_, _>>();
     Ok(
-        json!({"source":source,"crop":crop,"paired":counts,"total":rows.len(),"longest_over_3":longest,"absolute_px":stats,"luma_change":brightness.map(dist),"rows":rows}),
+        json!({"source":source,"crop":crop,"paired":counts,"total":rows.len(),"visible":visible,"occluded":occluded,"excluded":frames.len()-visible-occluded,"unmarked":rows.len()-frames.len(),"unpaired_visible":visible-counts,"longest_over_3":longest,"absolute_px":stats,"luma_change":brightness.map(dist),"rows":rows}),
     )
 }
 #[test]
@@ -143,4 +167,31 @@ fn slope_step_missing_and_occlusion() {
         }
         assert!(sample(&p, [240., 120., 0.25]).is_none());
     }
+}
+
+#[test]
+fn visibility_counts_preserve_unknown_rejections() -> Result<()> {
+    let mut scene = Scene::default();
+    for index in 1..=4 {
+        scene.frames.push(rimescope_core::Frame {
+            index,
+            timing: None,
+            pair: None,
+            views: vec![],
+            metrics: vec![],
+        });
+    }
+    let doc = json!({"source":"s","crop":[0,0],"version":1,"frames":{"1":{"visible":false},"2":{"visible":false,"reason":"occluded"},"3":{"visible":true,"line":[120,100,0]}}});
+    let r = score(&[scene, Scene::default()], &doc, "s", [0, 0])?;
+    for field in [
+        "excluded",
+        "occluded",
+        "visible",
+        "unmarked",
+        "unpaired_visible",
+    ] {
+        assert_eq!(r[field], 1);
+    }
+    assert_eq!(r["paired"], 0);
+    Ok(())
 }

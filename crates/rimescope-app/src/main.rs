@@ -21,6 +21,7 @@ fn main() -> Result<()> {
     }
     if args.next_if(|a| a == "compare").is_some() {
         let research = args.next_if(|v| v == "--research").is_some();
+        let visual = args.next_if(|v| v == "--visual-only").is_some();
         let wipe = args.next_if(|v| v == "--wipe").is_some();
         let mut path = || {
             args.next()
@@ -37,9 +38,23 @@ fn main() -> Result<()> {
             }
             _ => anyhow::bail!("compare ROOT A B [X Y]"),
         };
-        let (scenes, models) = rimescope_io::compare::pair([&a, &b], &root, crop, research)?;
+        anyhow::ensure!(
+            !visual || (research && wipe),
+            "--visual-only requires --research and --wipe"
+        );
+        let (scenes, models) = if visual {
+            rimescope_io::compare::visual_pair([&a, &b], &root, crop)?
+        } else {
+            rimescope_io::compare::pair([&a, &b], &root, crop, research)?
+        };
         if wipe {
-            return wipe::show(scenes, models, crop, rimescope_io::compare::identity(&a)?.0);
+            return wipe::show(
+                scenes,
+                models,
+                crop,
+                rimescope_io::compare::identity(&a)?.0,
+                visual,
+            );
         }
         return rimescope_rerun::compare::show(&a, scenes, crop, models);
     }
