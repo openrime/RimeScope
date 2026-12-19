@@ -117,11 +117,11 @@ impl Lab {
             anyhow::ensure!(a.clock == b.clock, "clock mismatch");
             report.push_str(&format!(
                 "\n{}",
-                rimescope_io::evaluation::timed(
+                serde_json::to_string_pretty(&rimescope_io::evaluation::timed(
                     &a.poses,
                     &b.poses,
                     (self.tolerance_ms * 1e6).round() as u64
-                )?
+                )?)?
             ));
         }
         Ok(report)
@@ -134,6 +134,7 @@ impl eframe::App for Lab {
         ui.spacing_mut().button_padding=egui::vec2(9.,5.);
         ui.add_space(8.);
         ui.heading("RimeScope   /   Local research");
+        self.shelf.monitor(ui);
         ui.collapsing("Experiments · index and compare", |ui| self.shelf.ui(ui));
         ui.horizontal_wrapped(|ui| {
             if ui.button("Open video").clicked()
@@ -155,7 +156,7 @@ impl eframe::App for Lab {
                         );
                         cmd.arg("--tracks").arg(self.tracks.trim());
                     }
-                    cmd.spawn()?;
+                    self.shelf.watch(&mut cmd)?;
                     Ok(())
                 })();
                 if let Err(e) = result {
@@ -183,10 +184,7 @@ impl eframe::App for Lab {
             if ui.button("Geometry").clicked()
                 && let Some(p) = rfd::FileDialog::new().pick_folder()
                 && let Err(e) = std::env::current_exe().and_then(|exe| {
-                    std::process::Command::new(exe)
-                        .arg("geometry")
-                        .arg(p)
-                        .spawn()
+                    self.shelf.watch(std::process::Command::new(exe).arg("geometry").arg(p))
                 })
             {
                 self.report = e.to_string()
@@ -206,6 +204,9 @@ impl eframe::App for Lab {
                     .range(1..=86400)
                     .prefix("Timeout per process (s) "),
             );
+            if self.provider == Provider::Brush{
+                ui.label("Brush trains a static 3D Gaussian scene from registered photos. Orbit the result to inspect appearance. For camera poses and sparse points, open sparse/0 from the same run.");
+            }
             if self.provider == Provider::Stella {
                 select(ui, "Single video", &mut self.paths[0], false)
             } else {
