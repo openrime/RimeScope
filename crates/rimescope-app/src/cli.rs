@@ -35,6 +35,23 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
+    if path == std::path::Path::new("depth") {
+        let [exe, request, output]: [std::path::PathBuf; 3] = args
+            .map(std::path::PathBuf::from)
+            .collect::<Vec<_>>()
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("depth EXE REQUEST OUTPUT"))?;
+        let result = rimescope_io::runner::depth::run(
+            &exe,
+            &request,
+            &output,
+            3600,
+            &std::sync::atomic::AtomicBool::new(false),
+            |s| println!("{s}"),
+        )?;
+        println!("Ready {}", result.display());
+        return Ok(());
+    }
     if path == std::path::Path::new("stella") {
         let f: Vec<_> = args.map(std::path::PathBuf::from).collect();
         let p = rimescope_io::runner::stella(

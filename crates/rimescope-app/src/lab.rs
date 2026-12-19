@@ -67,6 +67,7 @@ fn replay(p: &Path) -> Result<()> {
 impl Lab {
     fn start(&mut self) {
         let [images, output, colmap, brush] = self.paths.clone().map(PathBuf::from);
+        let depth = self.provider == Provider::Depth;
         let stella = self.provider == Provider::Stella;
         let files = [
             colmap.clone(),
@@ -94,6 +95,18 @@ impl Lab {
         self.artifact = None;
         self.rx = Some(rx);
         self.worker = Some(thread::spawn(move || {
+            if depth {
+                return rimescope_io::runner::depth::run(
+                    &files[0],
+                    &files[1],
+                    &files[3],
+                    job.timeout,
+                    &stop,
+                    |s| {
+                        let _ = tx.try_send(s);
+                    },
+                );
+            }
             if stella {
                 return rimescope_io::runner::stella(files, job.timeout, &stop, |s| {
                     let _ = tx.try_send(s);
@@ -209,6 +222,7 @@ impl eframe::App for Lab {
             }
             if self.provider == Provider::Stella {
                 select(ui, "Single video", &mut self.paths[0], false)
+            } else if self.provider==Provider::Depth {select(ui,"Depth request JSON",&mut self.paths[0],false)
             } else {
                 select(ui, "Image folder", &mut self.paths[0], true)
             }
@@ -228,6 +242,11 @@ impl eframe::App for Lab {
                     self.paths[1] = dir.join(name).to_string_lossy().into_owned();
                 }
             });
+            if self.provider==Provider::Depth{
+                select(ui,"Depth executable",&mut self.paths[2],false);
+                if ui.button("Infer and inspect depth").clicked(){self.start()}
+                return;
+            }
             if self.provider == Provider::Stella {
                 select(ui, "run_video_slam", &mut self.paths[2], false);
                 select(ui, "Calibrated YAML", &mut self.paths[3], false);

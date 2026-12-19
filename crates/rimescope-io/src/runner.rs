@@ -11,13 +11,17 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "depth.rs"]
+pub mod depth;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Provider {
+    Depth,
     Colmap,
     Brush,
     Stella,
 }
-pub const REGISTRY: [(Provider, &str); 3] = [
+pub const REGISTRY: [(Provider, &str); 4] = [
+    (Provider::Depth, "Depth · external"),
     (Provider::Stella, "stella_vslam · monocular"),
     (Provider::Colmap, "COLMAP · sparse SfM"),
     (Provider::Brush, "Brush · Gaussian training"),

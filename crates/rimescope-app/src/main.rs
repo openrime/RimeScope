@@ -1,3 +1,4 @@
+mod depth;
 mod graphs;
 mod lab;
 mod player;
@@ -95,6 +96,9 @@ fn main() -> Result<()> {
             args.next().context("video FILE")?.as_ref(),
             args.map(|v| v.to_string_lossy().into_owned()).collect(),
         );
+    }
+    if path.join("depth.json").is_file() && path.join("run.json").is_file() {
+        return depth::show(&path);
     }
     let mut scene = rimescope_io::load(&path)?;
     if geometry {
