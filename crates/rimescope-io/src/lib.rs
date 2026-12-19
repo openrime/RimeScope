@@ -99,6 +99,15 @@ pub fn load(path: &Path) -> Result<Scene> {
         return colmap::load(path);
     }
     let mut scene = Scene::default();
+    if path.join("trajectory.tum").is_file()
+        && path.join("points.ply").is_file()
+        && path.join("run.json").is_file()
+        && !path.join("manifest.json").exists()
+    {
+        scene.poses = trajectory(&path.join("trajectory.tum"))?;
+        scene.landmarks = points(&path.join("points.ply"))?;
+        return Ok(scene);
+    }
     if path.is_file() {
         match path.extension().and_then(|s| s.to_str()) {
             Some("tum") => scene.poses = trajectory(path)?,

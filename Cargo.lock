@@ -11339,6 +11339,7 @@ dependencies = [
  "nalgebra",
  "ply-rs-bw",
  "rimescope-core",
+ "rmp-serde",
  "serde_json",
  "sha2 0.10.9",
  "telemetry-parser",

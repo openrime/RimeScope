@@ -15,6 +15,10 @@ type Task = thread::JoinHandle<Result<PathBuf>>;
 struct Lab {
     shelf: crate::shelf::Shelf,
     provider: Provider,
+    gpu: bool,
+    params: String,
+    camera: String,
+    timeout: u64,
     paths: [String; 4],
     steps: u32,
     res: u32,
@@ -62,7 +66,18 @@ fn replay(p: &Path) -> Result<()> {
 impl Lab {
     fn start(&mut self) {
         let [images, output, colmap, brush] = self.paths.clone().map(PathBuf::from);
+        let stella = self.provider == Provider::Stella;
+        let files = [
+            colmap.clone(),
+            images.clone(),
+            brush.clone(),
+            output.clone(),
+        ];
         let job = Job {
+            camera: self.camera.clone(),
+            gpu: self.gpu,
+            params: self.params.clone(),
+            timeout: self.timeout,
             images,
             output,
             colmap,
@@ -78,6 +93,11 @@ impl Lab {
         self.artifact = None;
         self.rx = Some(rx);
         self.worker = Some(thread::spawn(move || {
+            if stella {
+                return rimescope_io::runner::stella(files, job.timeout, &stop, |s| {
+                    let _ = tx.try_send(s);
+                });
+            }
             job.run(&stop, |text| {
                 let _ = tx.try_send(text);
             })
@@ -115,14 +135,23 @@ impl eframe::App for Lab {
         );
         ui.heading("RimeScope   /   Local research");
         ui.collapsing("Experiments · index and compare", |ui| self.shelf.ui(ui));
-        ui.label("Ordered pinhole photos · local executables only · no upload");
+        ui.label("Ordered images or one calibrated video · local executables only · no upload");
         ui.add_enabled_ui(self.worker.is_none(), |ui| {
             ui.horizontal(|ui| {
                 for (id, label) in REGISTRY {
                     ui.selectable_value(&mut self.provider, id, label);
                 }
             });
-            select(ui, "Image folder", &mut self.paths[0], true);
+            ui.add(
+                egui::DragValue::new(&mut self.timeout)
+                    .range(1..=86400)
+                    .prefix("Timeout per process (s) "),
+            );
+            if self.provider == Provider::Stella {
+                select(ui, "Single video", &mut self.paths[0], false)
+            } else {
+                select(ui, "Image folder", &mut self.paths[0], true)
+            }
             ui.horizontal(|ui| {
                 ui.label("New run folder");
                 ui.add(egui::TextEdit::singleline(&mut self.paths[1]).desired_width(490.));
@@ -138,6 +167,24 @@ impl eframe::App for Lab {
                     );
                     self.paths[1] = dir.join(name).to_string_lossy().into_owned();
                 }
+            });
+            if self.provider == Provider::Stella {
+                select(ui, "run_video_slam", &mut self.paths[2], false);
+                select(ui, "Calibrated YAML", &mut self.paths[3], false);
+                if ui.button("Run and open map").clicked() {
+                    self.start()
+                }
+                return;
+            }
+            ui.horizontal(|ui| {
+                for id in ["PINHOLE", "SIMPLE_RADIAL", "OPENCV_FISHEYE"] {
+                    ui.selectable_value(&mut self.camera, id.into(), id);
+                }
+                ui.checkbox(&mut self.gpu, "COLMAP GPU");
+            });
+            ui.horizontal(|ui| {
+                ui.label("Intrinsics (optional CSV)");
+                ui.text_edit_singleline(&mut self.params);
             });
             select(ui, "COLMAP executable", &mut self.paths[2], false);
             ui.horizontal(|ui| {
@@ -248,6 +295,10 @@ pub fn show(args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
         shelf: Default::default(),
         paths,
         provider,
+        gpu: false,
+        params: String::new(),
+        camera: "PINHOLE".into(),
+        timeout: 3600,
         quality: "low".into(),
         steps: 1000,
         res: 512,

@@ -15,8 +15,10 @@ use std::{
 pub enum Provider {
     Colmap,
     Brush,
+    Stella,
 }
-pub const REGISTRY: [(Provider, &str); 2] = [
+pub const REGISTRY: [(Provider, &str); 3] = [
+    (Provider::Stella, "stella_vslam · monocular"),
     (Provider::Colmap, "COLMAP · sparse SfM"),
     (Provider::Brush, "Brush · Gaussian training"),
 ];
@@ -29,6 +31,10 @@ pub struct Job {
     pub steps: u32,
     pub resolution: u32,
     pub quality: String,
+    pub camera: String,
+    pub gpu: bool,
+    pub params: String,
+    pub timeout: u64,
 }
 fn digest(path: &Path) -> Result<String> {
     let mut h = Sha256::new();
@@ -47,6 +53,7 @@ fn validate_bin(p: &Path) -> Result<PathBuf> {
 fn execute(
     cmd: &mut Command,
     dir: &Path,
+    timeout: u64,
     stop: &AtomicBool,
     notify: &mut impl FnMut(String),
 ) -> Result<()> {
@@ -66,6 +73,7 @@ fn execute(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
+    let started = Instant::now();
     let mut child = cmd
         .current_dir(dir)
         .stdin(Stdio::null())
@@ -74,7 +82,7 @@ fn execute(
         .spawn()?;
     let mut buf = [0; 8192];
     loop {
-        if stop.load(Ordering::Acquire) {
+        if stop.load(Ordering::Acquire) || started.elapsed().as_secs() >= timeout {
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
@@ -94,7 +102,11 @@ fn execute(
                 .status();
             let _ = child.kill();
             child.wait()?;
-            anyhow::bail!("cancelled");
+            anyhow::bail!(if stop.load(Ordering::Acquire) {
+                "cancelled"
+            } else {
+                "timeout"
+            });
         }
         let status = child.try_wait()?;
         if let Ok(n) = reader.read(&mut buf)
@@ -119,6 +131,32 @@ impl Job {
                 && (128..=8192).contains(&self.resolution),
             "invalid settings"
         );
+        ensure!(
+            matches!(
+                self.camera.as_str(),
+                "PINHOLE" | "OPENCV_FISHEYE" | "SIMPLE_RADIAL"
+            ) && (1..=86400).contains(&self.timeout),
+            "camera or timeout"
+        );
+        if !self.params.is_empty() {
+            let values = self
+                .params
+                .split(',')
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            ensure!(
+                values.len()
+                    == if self.camera == "OPENCV_FISHEYE" {
+                        8
+                    } else {
+                        4
+                    }
+                    && values.iter().all(|v| v.is_finite())
+                    && values[0] > 0.
+                    && (self.camera == "SIMPLE_RADIAL" || values[1] > 0.),
+                "invalid calibration"
+            );
+        }
         let colmap = validate_bin(&self.colmap)?;
         let brush = self.brush.as_deref().map(validate_bin).transpose()?;
         let mut files = vec![];
@@ -153,85 +191,101 @@ impl Job {
             h.update(name.as_bytes());
             h.update(digest(&dst)?);
         }
-        let mut report = json!({"version":1,"images":files.len(),"input_sha256":format!("{:x}",h.finalize()),"quality":self.quality,"steps":self.steps,"resolution":self.resolution,"colmap_sha256":digest(&colmap)?,"brush_sha256":brush.as_ref().map(|p|digest(p)).transpose()?});
+        let mut report = json!({"version":1,"images":files.len(),"input_sha256":format!("{:x}",h.finalize()),"params":self.params,"camera":self.camera,"gpu":self.gpu,"timeout_s":self.timeout,"quality":self.quality,"steps":self.steps,"resolution":self.resolution,"colmap_sha256":digest(&colmap)?,"brush_sha256":brush.as_ref().map(|p|digest(p)).transpose()?});
         fs::write(
             root.join("inputs.json"),
             serde_json::to_vec_pretty(&report)?,
         )?;
-        let start = Instant::now();
-        execute(
-            Command::new(colmap).args([
-                "automatic_reconstructor",
-                "--workspace_path",
-                ".",
-                "--image_path",
-                "images",
-                "--data_type",
-                "video",
-                "--camera_model",
-                "PINHOLE",
-                "--single_camera",
-                "1",
-                "--dense",
-                "0",
-                "--use_gpu",
-                "0",
-                "--quality",
-                &self.quality,
-            ]),
-            &root,
-            stop,
-            &mut notify,
-        )?;
-        let sparse = root.join("sparse/0");
-        let scene = crate::load(&sparse)?;
-        ensure!(
-            !scene.cameras.is_empty() && !scene.landmarks.is_empty(),
-            "no reconstruction"
-        );
-        report["registered"] = json!(scene.cameras.len());
-        report["points"] = json!(scene.landmarks.len());
-        report["sfm_ms"] = json!(start.elapsed().as_millis());
-        notify(format!(
-            "Registered {} cameras · {} points",
-            scene.cameras.len(),
-            scene.landmarks.len()
-        ));
-        let artifact = if let Some(exe) = brush {
+        let task = (|| -> Result<PathBuf> {
             let start = Instant::now();
+            let mut command = Command::new(colmap);
+            command.arg("automatic_reconstructor");
+            if !self.params.is_empty() {
+                command.arg("--camera_params").arg(&self.params);
+            }
             execute(
-                Command::new(exe)
-                    .arg(".")
-                    .args([
-                        "--total-steps",
-                        &self.steps.to_string(),
-                        "--export-every",
-                        &self.steps.to_string(),
-                        "--max-resolution",
-                        &self.resolution.to_string(),
-                        "--export-path",
-                    ])
-                    .arg(&root)
-                    .args(["--export-name", "model.ply"]),
+                command.args([
+                    "--workspace_path",
+                    ".",
+                    "--image_path",
+                    "images",
+                    "--data_type",
+                    "video",
+                    "--camera_model",
+                    &self.camera,
+                    "--single_camera",
+                    "1",
+                    "--dense",
+                    "0",
+                    "--use_gpu",
+                    if self.gpu { "1" } else { "0" },
+                    "--quality",
+                    &self.quality,
+                ]),
                 &root,
+                self.timeout,
                 stop,
                 &mut notify,
             )?;
-            let model = root.join("model.ply");
+            let sparse = root.join("sparse/0");
             ensure!(
-                crate::load(&model)?.gaussians.is_some(),
-                "expected Gaussian PLY"
+                sparse.is_dir(),
+                "COLMAP produced no sparse model. Check matches and intrinsics in run.log"
             );
-            report["training_ms"] = json!(start.elapsed().as_millis());
-            report["model_sha256"] = json!(digest(&model)?);
-            model
-        } else {
-            sparse
-        };
-        report["artifact"] = json!(artifact.strip_prefix(&root)?);
-        fs::write(root.join("run.json"), serde_json::to_vec_pretty(&report)?)?;
-        notify(report.to_string());
-        Ok(artifact)
+            let scene = crate::load(&sparse)?;
+            ensure!(
+                !scene.cameras.is_empty() && !scene.landmarks.is_empty(),
+                "no reconstruction"
+            );
+            report["registered"] = json!(scene.cameras.len());
+            report["points"] = json!(scene.landmarks.len());
+            report["sfm_ms"] = json!(start.elapsed().as_millis());
+            notify(format!(
+                "Registered {} cameras · {} points",
+                scene.cameras.len(),
+                scene.landmarks.len()
+            ));
+            let artifact = if let Some(exe) = brush {
+                let start = Instant::now();
+                execute(
+                    Command::new(exe)
+                        .arg(".")
+                        .args([
+                            "--total-steps",
+                            &self.steps.to_string(),
+                            "--export-every",
+                            &self.steps.to_string(),
+                            "--max-resolution",
+                            &self.resolution.to_string(),
+                            "--export-path",
+                        ])
+                        .arg(&root)
+                        .args(["--export-name", "model.ply"]),
+                    &root,
+                    self.timeout,
+                    stop,
+                    &mut notify,
+                )?;
+                let model = root.join("model.ply");
+                ensure!(
+                    crate::load(&model)?.gaussians.is_some(),
+                    "expected Gaussian PLY"
+                );
+                report["training_ms"] = json!(start.elapsed().as_millis());
+                report["model_sha256"] = json!(digest(&model)?);
+                model
+            } else {
+                sparse
+            };
+            report["artifact"] = json!(artifact.strip_prefix(&root)?);
+            fs::write(root.join("run.json"), serde_json::to_vec_pretty(&report)?)?;
+            notify(report.to_string());
+            Ok(artifact)
+        })();
+        if let Err(e) = &task {
+            let _ = fs::write(root.join("failure.txt"), e.to_string());
+        }
+        task
     }
 }
 #[test]
@@ -239,7 +293,7 @@ fn cancelled_work_does_not_launch() {
     let stop = AtomicBool::new(true);
     let mut cmd = Command::new("unused");
     assert!(
-        execute(&mut cmd, Path::new("."), &stop, &mut |_| {})
+        execute(&mut cmd, Path::new("."), 60, &stop, &mut |_| {})
             .is_err_and(|e| e.to_string() == "cancelled")
     );
 }
@@ -282,7 +336,7 @@ fn cancel_running_process() -> Result<()> {
     cmd.args(["--exact", "runner::sleeping_child", "--nocapture"])
         .env("RIMESCOPE_TEST_CHILD", "1");
     let mut running = false;
-    let outcome = execute(&mut cmd, &dir, &stop, &mut |s| {
+    let outcome = execute(&mut cmd, &dir, 60, &stop, &mut |s| {
         if s.contains("child_ready") {
             running = true;
             stop.store(true, Ordering::Release);
@@ -302,4 +356,141 @@ fn sleeping_child() {
         eprintln!("child_ready");
         std::thread::sleep(Duration::from_secs(10));
     }
+}
+/// Single optical centre only. The user supplies the calibrated YAML and executable.
+/// Keep vocabulary and native SLAM dependencies out of the host process.
+pub fn stella(
+    files: [PathBuf; 4],
+    timeout: u64,
+    stop: &AtomicBool,
+    mut log: impl FnMut(String),
+) -> Result<PathBuf> {
+    let [exe, movie, config, output] = files;
+    let exe = validate_bin(&exe)?;
+    let movie = movie.canonicalize()?;
+    let config = config.canonicalize()?;
+    ensure!(
+        movie.is_file() && config.is_file() && (1..=86400).contains(&timeout),
+        "need video, YAML and timeout"
+    );
+    let streams = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v",
+            "-show_entries",
+            "stream=index",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(&movie)
+        .output()?;
+    ensure!(
+        streams.status.success()
+            && String::from_utf8_lossy(&streams.stdout)
+                .lines()
+                .filter(|s| !s.trim().is_empty())
+                .count()
+                == 1,
+        "provide one calibrated video stream or an ERP"
+    );
+    fs::create_dir(&output)?;
+    let root = std::path::absolute(output)?;
+    let mut meta = json!({"version":1,"provider":"stella_vslam","input_sha256":digest(&movie)?,"config_sha256":digest(&config)?,"exe_sha256":digest(&exe)?,"timeout_s":timeout});
+    fs::write(root.join("inputs.json"), serde_json::to_vec_pretty(&meta)?)?;
+    let start = Instant::now();
+    let result = (|| -> Result<PathBuf> {
+        execute(
+            Command::new(exe)
+                .arg("-m")
+                .arg(&movie)
+                .arg("-c")
+                .arg(config)
+                .args([
+                    "--without-vocab",
+                    "--viewer",
+                    "none",
+                    "--auto-term",
+                    "--no-sleep",
+                    "--eval-log-dir",
+                    ".",
+                    "--map-db-out",
+                    "map.msg",
+                ]),
+            &root,
+            timeout,
+            stop,
+            &mut log,
+        )?;
+        let pose = root.join("frame_trajectory.txt");
+        let pts = crate::trajectory(&pose)?;
+        ensure!(pts.len() > 1, "insufficient TUM poses");
+        let map = root.join("map.msg");
+        ensure!(
+            map.metadata()?.len() <= 268435456,
+            "map exceeds import limit"
+        );
+        let points = landmarks(&fs::read(map)?)?;
+        fs::copy(pose, root.join("trajectory.tum"))?;
+        let mut ply = io::BufWriter::new(File::create(root.join("points.ply"))?);
+        use std::io::Write;
+        writeln!(
+            ply,
+            "ply\nformat ascii 1.0\nelement vertex {}\nproperty double x\nproperty double y\nproperty double z\nend_header",
+            points.len()
+        )?;
+        for [x, y, z] in &points {
+            writeln!(ply, "{x} {y} {z}")?;
+        }
+        ply.flush()?;
+        meta["poses"] = json!(pts.len());
+        meta["points"] = json!(points.len());
+        meta["seconds"] = json!(start.elapsed().as_secs_f64());
+        meta["artifact"] = json!("trajectory.tum");
+        fs::write(root.join("run.json"), serde_json::to_vec_pretty(&meta)?)?;
+        Ok(root.clone())
+    })();
+    if let Err(e) = &result {
+        let _ = fs::write(root.join("failure.txt"), e.to_string());
+    }
+    result
+}
+fn landmarks(bytes: &[u8]) -> Result<Vec<[f64; 3]>> {
+    let value: serde_json::Value = rmp_serde::from_slice(bytes)?;
+    let data = value["landmarks"]
+        .as_object()
+        .context("expected MessagePack landmarks")?;
+    ensure!(!data.is_empty(), "empty landmark map");
+    let mut points = vec![];
+    for p in data.values() {
+        let v: [f64; 3] = serde_json::from_value(p["pos_w"].clone())?;
+        ensure!(
+            v.iter()
+                .all(|v| v.is_finite() && v.abs() <= f32::MAX as f64),
+            "invalid position"
+        );
+        points.push(v);
+    }
+    Ok(points)
+}
+#[test]
+fn messagepack_positions() -> Result<()> {
+    let b = rmp_serde::to_vec_named(&json!({"landmarks":{"9":{"pos_w":[1.,2.,3.]}}}))?;
+    assert_eq!(landmarks(&b)?, vec![[1., 2., 3.]]);
+    assert!(landmarks(&b[..3]).is_err());
+    Ok(())
+}
+#[test]
+fn timeout_child() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("scope-timeout-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let mut cmd = Command::new(std::env::current_exe()?);
+    cmd.args(["--exact", "runner::sleeping_child", "--nocapture"])
+        .env("RIMESCOPE_TEST_CHILD", "1");
+    let r = execute(&mut cmd, &dir, 1, &AtomicBool::new(false), &mut |_| {});
+    fs::remove_file(dir.join("run.log"))?;
+    fs::remove_dir(dir)?;
+    assert!(r.is_err_and(|e| e.to_string() == "timeout"));
+    Ok(())
 }

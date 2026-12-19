@@ -35,6 +35,47 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
+    if path == std::path::Path::new("stella") {
+        let f: Vec<_> = args.map(std::path::PathBuf::from).collect();
+        let p = rimescope_io::runner::stella(
+            f.try_into()
+                .map_err(|_| anyhow::anyhow!("stella EXE VIDEO YAML OUTPUT"))?,
+            3600,
+            &std::sync::atomic::AtomicBool::new(false),
+            |s| println!("{s}"),
+        )?;
+        println!("Ready {}", p.display());
+        return Ok(());
+    }
+    if path == std::path::Path::new("batch") {
+        let file = args.next().context("batch JSON")?;
+        let rows: Vec<serde_json::Value> = serde_json::from_reader(std::fs::File::open(file)?)?;
+        anyhow::ensure!(!rows.is_empty() && rows.len() <= 64, "batch size");
+        let mut failed = 0;
+        for r in rows {
+            let job = rimescope_io::runner::Job {
+                images: r["images"].as_str().context("images")?.into(),
+                output: r["output"].as_str().context("output")?.into(),
+                colmap: r["colmap"].as_str().context("colmap")?.into(),
+                brush: r["brush"].as_str().map(Into::into),
+                camera: r["camera"].as_str().unwrap_or("PINHOLE").into(),
+                params: r["params"].as_str().unwrap_or_default().to_owned(),
+                gpu: r["gpu"].as_bool().unwrap_or(false),
+                timeout: r["timeout_s"].as_u64().unwrap_or(3600),
+                quality: r["quality"].as_str().unwrap_or("low").into(),
+                steps: r["steps"].as_u64().unwrap_or(1000).try_into()?,
+                resolution: r["resolution"].as_u64().unwrap_or(512).try_into()?,
+            };
+            if let Err(e) = job.run(&std::sync::atomic::AtomicBool::new(false), |s| {
+                println!("{s}")
+            }) {
+                failed += 1;
+                eprintln!("{}: {e}", job.output.display());
+            }
+        }
+        anyhow::ensure!(failed == 0, "{failed} failed runs");
+        return Ok(());
+    }
     if path == std::path::Path::new("run") {
         let mut next = || {
             args.next()
@@ -64,6 +105,10 @@ fn main() -> Result<()> {
             brush,
             steps,
             resolution,
+            camera: "PINHOLE".into(),
+            gpu: false,
+            params: String::new(),
+            timeout: 3600,
             quality: "low".into(),
         };
         let out = job.run(&std::sync::atomic::AtomicBool::new(false), |s| {
