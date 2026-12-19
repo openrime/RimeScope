@@ -1,4 +1,4 @@
-//! TUM poses use camera-to-world transforms. Match exact timestamps only.
+//! TUM poses use camera-to-world transforms. Use ordered one-to-one timestamp pairing.
 use anyhow::{Result, ensure};
 use rimescope_core::Pose;
 use serde_json::{Value, json};
@@ -33,38 +33,129 @@ fn relative(a: &Pose, b: &Pose) -> (V, Q) {
     )
 }
 pub fn trajectory(reference: &[Pose], candidate: &[Pose]) -> Result<Value> {
-    let pairs: Vec<_> = reference
+    timed(reference, candidate, 0)
+}
+fn fit(pairs: &[(&Pose, &Pose)]) -> Result<Value> {
+    use nalgebra::{Matrix3, Vector3 as Vec3};
+    let n = pairs.len() as f64;
+    let xyz = |p: &Pose| Vec3::from(p.position.map(f64::from));
+    let a = pairs.iter().map(|p| xyz(p.0)).sum::<Vec3<f64>>() / n;
+    let b = pairs.iter().map(|p| xyz(p.1)).sum::<Vec3<f64>>() / n;
+    let x: Vec<_> = pairs.iter().map(|p| (xyz(p.0) - a, xyz(p.1) - b)).collect();
+    let h = x
         .iter()
-        .filter_map(|a| {
-            candidate
-                .binary_search_by_key(&a.ns, |p| p.ns)
-                .ok()
-                .map(|i| (a, &candidate[i]))
-        })
-        .collect();
-    let n = pairs.len();
-    ensure!(n >= 2, "need two exact timestamp matches");
-    let (a0, b0) = pairs[0];
-    let mut ate = 0.;
-    let mut rpe = 0.;
-    let mut ang = 0.;
-    for &(a, b) in &pairs {
-        ate += norm2(sub(relative(a0, a).0, relative(b0, b).0));
+        .map(|(u, v)| u * v.transpose())
+        .sum::<Matrix3<f64>>();
+    let s = h.svd(true, true);
+    if s.singular_values[1] <= 1e-10 * s.singular_values[0].max(1e-10) {
+        return Ok(json!({"status":"degenerate geometry"}));
     }
-    for w in pairs.windows(2) {
-        let (a, q) = relative(w[0].0, w[1].0);
-        let (b, r) = relative(w[0].1, w[1].1);
-        rpe += norm2(sub(a, b));
-        let [x, y, z, d] = mul(inverse(q), r);
-        ang += (2. * (x.hypot(y).hypot(z)).atan2(d.abs()))
-            .to_degrees()
-            .powi(2);
+    let (Some(u), Some(v)) = (s.u, s.v_t) else {
+        anyhow::bail!("SVD")
+    };
+    let r = u * Matrix3::from_diagonal(&Vec3::new(1., 1., (u * v).determinant().signum())) * v;
+    let k = x.iter().map(|(a, b)| a.dot(&(r * b))).sum::<f64>()
+        / x.iter().map(|(_, b)| b.norm_squared()).sum::<f64>();
+    let rmse = |scale: f64| {
+        (x.iter()
+            .map(|(a, b)| (a - r * b * scale).norm_squared())
+            .sum::<f64>()
+            / n)
+            .sqrt()
+    };
+    let mut drift = vec![];
+    for chunk in x.chunks(x.len().div_ceil(4).max(2)) {
+        if chunk.len() < 2 {
+            continue;
+        }
+        let (start, end) = (chunk[0], chunk[chunk.len() - 1]);
+        drift.push(((end.0 - start.0) - r * (end.1 - start.1)).norm());
     }
-    let m = (n - 1) as f64;
     Ok(
-        json!({"matches":n,"reference":reference.len(),"candidate":candidate.len(),"alignment":"first matched SE3, no scale fit","interval":"adjacent exact matches","ate_rmse_units":(ate/n as f64).sqrt(),"rpe_rmse_units":(rpe/m).sqrt(),"rpe_rmse_deg":(ang/m).sqrt()}),
+        json!({"status":"ok","se3_rmse":rmse(1.),"sim3_rmse":rmse(k),"candidate_to_reference_scale":k,"segment_endpoint_drift":drift}),
     )
 }
+pub fn timed(reference: &[Pose], candidate: &[Pose], tolerance_ns: u64) -> Result<Value> {
+    ensure!(
+        [reference, candidate]
+            .iter()
+            .all(|p| p.windows(2).all(|v| v[0].ns < v[1].ns)),
+        "timestamps must strictly increase"
+    );
+    let mut j = 0;
+    let mut pairs = vec![];
+    for a in reference {
+        while j < candidate.len()
+            && candidate[j].ns < a.ns
+            && candidate[j].ns.abs_diff(a.ns) > tolerance_ns
+        {
+            j += 1;
+        }
+        if j < candidate.len() && candidate[j].ns.abs_diff(a.ns) <= tolerance_ns {
+            pairs.push((a, &candidate[j]));
+            j += 1;
+        }
+    }
+    let n = pairs.len();
+    ensure!(n >= 2, "need two matched timestamps");
+    let mut multi = vec![];
+    for step in [1, 5, 10, 30].into_iter().filter(|&s| s < n) {
+        let mut d = 0.;
+        let mut ang = 0.;
+        for w in pairs.windows(step + 1) {
+            let (a, q) = relative(w[0].0, w[step].0);
+            let (b, r) = relative(w[0].1, w[step].1);
+            d += norm2(sub(a, b));
+            let [x, y, z, t] = mul(inverse(q), r);
+            ang += (2. * x.hypot(y).hypot(z).atan2(t.abs()))
+                .to_degrees()
+                .powi(2);
+        }
+        multi.push(json!({"matched_steps":step,"translation":(d/(n-step) as f64).sqrt(),"rotation_deg":(ang/(n-step) as f64).sqrt()}));
+    }
+    let (a, b) = pairs[0];
+    let ate = pairs
+        .iter()
+        .map(|p| norm2(sub(relative(a, p.0).0, relative(b, p.1).0)))
+        .sum::<f64>();
+    Ok(
+        json!({"matches":n,"reference":reference.len(),"candidate":candidate.len(),"alignment":"first matched SE3, no scale fit","interval":"adjacent matched poses","ate_rmse_units":(ate/n as f64).sqrt(),"rpe_rmse_units":multi[0]["translation"],"rpe_rmse_deg":multi[0]["rotation_deg"],"rpe":multi,"fit":fit(&pairs)?,"coverage":[n as f64/reference.len() as f64,n as f64/candidate.len() as f64],"tolerance_ns":tolerance_ns,"max_delta_ns":pairs.iter().map(|p|p.0.ns.abs_diff(p.1.ns)).max()}),
+    )
+}
+#[test]
+fn known_scale_rotation_and_time() -> Result<()> {
+    let a: Vec<_> = (0..9)
+        .map(|i| Pose {
+            ns: i * 100,
+            position: [i as f32, (i * i) as f32, 0.],
+            xyzw: [0., 0., 0., 1.],
+        })
+        .collect();
+    let b: Vec<_> = a
+        .iter()
+        .skip(1)
+        .map(|p| Pose {
+            ns: p.ns + 5,
+            position: [-2. * p.position[1] + 1., 2. * p.position[0], 4.],
+            xyzw: p.xyzw,
+        })
+        .collect();
+    assert!(trajectory(&a, &b).is_err());
+    let r = timed(&a, &b, 5)?;
+    assert_eq!(r["matches"], 8);
+    assert!(r["fit"]["sim3_rmse"].as_f64().is_some_and(|v| v < 1e-6));
+    assert!(
+        r["fit"]["candidate_to_reference_scale"]
+            .as_f64()
+            .is_some_and(|v| (v - 0.5).abs() < 1e-6)
+    );
+    assert_eq!(
+        timed(&a[..2], &a[..2], 0)?["fit"]["status"],
+        "degenerate geometry"
+    );
+    Ok(())
+}
+
 #[test]
 fn scale_error_survives_alignment() -> Result<()> {
     let p = |i: i64, x: f32| Pose {

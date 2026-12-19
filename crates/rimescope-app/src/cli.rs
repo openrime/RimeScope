@@ -13,11 +13,19 @@ fn main() -> Result<()> {
         );
         return Ok(());
     }
-    if path == std::path::Path::new("evaluate") {
+    if path == std::path::Path::new("evaluate") || path == std::path::Path::new("evaluate-timed") {
         let a = rimescope_io::load(args.next().context("reference")?.as_ref())?;
         let b = rimescope_io::load(args.next().context("candidate")?.as_ref())?;
         anyhow::ensure!(a.clock == b.clock, "clock mismatch");
-        let report = rimescope_io::evaluation::trajectory(&a.poses, &b.poses)?;
+        let tolerance = if path.ends_with("evaluate-timed") {
+            args.next()
+                .context("tolerance ns")?
+                .to_string_lossy()
+                .parse()?
+        } else {
+            0
+        };
+        let report = rimescope_io::evaluation::timed(&a.poses, &b.poses, tolerance)?;
         println!("{report}");
         if let Some(out) = args.next() {
             std::io::Write::write_all(

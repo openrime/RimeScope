@@ -25,6 +25,7 @@ struct Lab {
     lines: std::collections::VecDeque<String>,
     artifact: Option<PathBuf>,
     report: String,
+    tolerance_ms: f64,
     reference: String,
     candidate: String,
 }
@@ -95,7 +96,11 @@ impl Lab {
             anyhow::ensure!(a.clock == b.clock, "clock mismatch");
             report.push_str(&format!(
                 "\n{}",
-                rimescope_io::evaluation::trajectory(&a.poses, &b.poses)?
+                rimescope_io::evaluation::timed(
+                    &a.poses,
+                    &b.poses,
+                    (self.tolerance_ms * 1e6).round() as u64
+                )?
             ));
         }
         Ok(report)
@@ -103,6 +108,11 @@ impl Lab {
 }
 impl eframe::App for Lab {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        ui.add(
+            egui::DragValue::new(&mut self.tolerance_ms)
+                .range(0.0..=1000.)
+                .prefix("Pose pairing tolerance (ms) "),
+        );
         ui.heading("RimeScope   /   Local research");
         ui.collapsing("Experiments · index and compare", |ui| self.shelf.ui(ui));
         ui.label("Ordered pinhole photos · local executables only · no upload");
@@ -246,6 +256,7 @@ pub fn show(args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
         rx: None,
         lines: Default::default(),
         artifact: None,
+        tolerance_ms: 0.,
         reference: String::new(),
         candidate: String::new(),
         report: String::new(),
