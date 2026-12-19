@@ -1,6 +1,7 @@
 mod graphs;
 mod lab;
 mod player;
+mod shelf;
 mod wipe;
 use anyhow::{Context, Result};
 fn main() -> Result<()> {

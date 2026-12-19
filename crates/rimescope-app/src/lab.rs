@@ -13,6 +13,7 @@ use std::{
 };
 type Task = thread::JoinHandle<Result<PathBuf>>;
 struct Lab {
+    shelf: crate::shelf::Shelf,
     provider: Provider,
     paths: [String; 4],
     steps: u32,
@@ -103,6 +104,7 @@ impl Lab {
 impl eframe::App for Lab {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         ui.heading("RimeScope   /   Local research");
+        ui.collapsing("Experiments · index and compare", |ui| self.shelf.ui(ui));
         ui.label("Ordered pinhole photos · local executables only · no upload");
         ui.add_enabled_ui(self.worker.is_none(), |ui| {
             ui.horizontal(|ui| {
@@ -233,6 +235,7 @@ pub fn show(args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
         Provider::Brush
     };
     let lab = Lab {
+        shelf: Default::default(),
         paths,
         provider,
         quality: "low".into(),

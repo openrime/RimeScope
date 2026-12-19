@@ -5,6 +5,14 @@ fn main() -> Result<()> {
         args.next()
             .context("usage: rimescope-cli INPUT [MEDIA_ROOT]")?,
     );
+    if path == std::path::Path::new("ledger") {
+        let dir = args.next().context("ledger ROOT")?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&rimescope_io::ledger::index(dir.as_ref())?)?
+        );
+        return Ok(());
+    }
     if path == std::path::Path::new("evaluate") {
         let a = rimescope_io::load(args.next().context("reference")?.as_ref())?;
         let b = rimescope_io::load(args.next().context("candidate")?.as_ref())?;

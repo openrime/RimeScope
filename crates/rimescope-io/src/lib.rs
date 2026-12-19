@@ -316,6 +316,7 @@ fn read_panorama(path: &Path, scene: &mut Scene) -> Result<()> {
 pub mod compare;
 pub mod edges;
 pub mod evaluation;
+pub mod ledger;
 pub mod metrics;
 pub mod replay;
 pub mod runner;
