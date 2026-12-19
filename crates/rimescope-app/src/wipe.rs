@@ -21,6 +21,44 @@ fn save(
     out.flush()?;
     Ok(())
 }
+fn lines(marks: &[Mark], source: &str, crop: [usize; 2]) -> anyhow::Result<serde_json::Value> {
+    let mut groups = std::collections::BTreeMap::<i64, Vec<[usize; 2]>>::new();
+    for &(f, side, p) in marks {
+        anyhow::ensure!(side == 0, "Mark both endpoints on reference A only");
+        groups.entry(f).or_default().push(p);
+    }
+    anyhow::ensure!(!groups.is_empty(), "No marks");
+    let mut frames = serde_json::Map::new();
+    for (f, pts) in groups {
+        let [[x, y], [u, v]] = pts[..] else {
+            anyhow::bail!("Frame {f} requires two marks")
+        };
+        let slope = (v as f64 - y as f64) / (u as f64 - x as f64);
+        let cx = (x + u) as f64 / 2. - crop[0] as f64;
+        let cy = (y + v) as f64 / 2. - crop[1] as f64;
+        anyhow::ensure!(
+            u.abs_diff(x) >= 12
+                && slope.abs() <= 1.
+                && (32.0..448.).contains(&cx)
+                && (45.0..195.).contains(&cy),
+            "Frame {f} outside scoring limits"
+        );
+        frames.insert(f.to_string(),serde_json::json!({"line":[cx,cy,slope],"label":"manual","pitch":"unknown","visible":true}));
+    }
+    Ok(serde_json::json!({"version":1,"source":source,"crop":crop,"frames":frames}))
+}
+#[test]
+fn annotation_needs_two_reference_points() -> anyhow::Result<()> {
+    let mut m = [(1, 0, [110, 120]), (1, 0, [150, 130])];
+    let data = lines(&m, "s", [20, 30])?;
+    assert_eq!(
+        data["frames"]["1"]["line"],
+        serde_json::json!([110., 95., 0.25])
+    );
+    m[1].1 = 1;
+    assert!(lines(&m, "s", [20, 30]).is_err());
+    Ok(())
+}
 struct Wipe {
     source: String,
     marks: Vec<Mark>,
@@ -107,6 +145,22 @@ impl eframe::App for Wipe {
                     self.status = save(&p, &self.labels, &self.source, &self.marks)
                         .map_or_else(|e| e.to_string(), |_| "Saved".into());
                 }
+                if ui
+                    .button("Save reference lines")
+                    .on_hover_text("Select A and mark two endpoints per frame")
+                    .clicked()
+                    && let Some(crop) = self.crop
+                    && let Some(p) = rfd::FileDialog::new()
+                        .set_file_name("lines.json")
+                        .save_file()
+                {
+                    self.status = (|| -> anyhow::Result<()> {
+                        let doc = lines(&self.marks, &self.source, crop)?;
+                        serde_json::to_writer_pretty(std::fs::File::create_new(p)?, &doc)?;
+                        Ok(())
+                    })()
+                    .map_or_else(|e| e.to_string(), |_| "Saved lines".into())
+                }
                 ui.label(&self.status);
             });
         }
@@ -174,7 +228,8 @@ pub fn show(
     eframe::run_native(
         "RimeScope · Wipe",
         Default::default(),
-        Box::new(move |_| {
+        Box::new(move |cc| {
+            cc.egui_ctx.set_theme(egui::Theme::Dark);
             Ok(Box::new(Wipe {
                 scenes,
                 labels,
