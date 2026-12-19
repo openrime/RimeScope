@@ -39,6 +39,7 @@ pub fn entry(path: &Path) -> Result<Value> {
         let failure = failure(path);
         let kind = match kind {
             _ if failure.is_some() => "failed",
+            "runner" if r["provider"] == "depth" => "depth",
             "runner" if r["provider"] == "stella_vslam" => "trajectory",
             "runner" if r["artifact"] != "model.ply" => "sfm",
             "bundle" if r["kind"] == "slam" => "capture",
