@@ -82,18 +82,21 @@ pub fn timed(reference: &[Pose], candidate: &[Pose], tolerance_ns: u64) -> Resul
             .all(|p| p.windows(2).all(|v| v[0].ns < v[1].ns)),
         "timestamps must strictly increase"
     );
-    let mut j = 0;
-    let mut pairs = vec![];
-    for a in reference {
-        while j < candidate.len()
-            && candidate[j].ns < a.ns
-            && candidate[j].ns.abs_diff(a.ns) > tolerance_ns
-        {
-            j += 1;
-        }
-        if j < candidate.len() && candidate[j].ns.abs_diff(a.ns) <= tolerance_ns {
-            pairs.push((a, &candidate[j]));
-            j += 1;
+    // Mutual nearest neighbours prevent approximate boundary samples stealing exact matches.
+    fn nearest(v: &[Pose], t: i64) -> Option<usize> {
+        let k = v.partition_point(|p| p.ns < t);
+        [k.checked_sub(1), (k < v.len()).then_some(k)]
+            .into_iter()
+            .flatten()
+            .min_by_key(|&i| (v[i].ns.abs_diff(t), i))
+    }
+    let mut pairs = Vec::new();
+    for (i, p) in reference.iter().enumerate() {
+        if let Some(j) = nearest(candidate, p.ns) {
+            let q = &candidate[j];
+            if p.ns.abs_diff(q.ns) <= tolerance_ns && nearest(reference, q.ns) == Some(i) {
+                pairs.push((p, q));
+            }
         }
     }
     let n = pairs.len();
@@ -119,7 +122,7 @@ pub fn timed(reference: &[Pose], candidate: &[Pose], tolerance_ns: u64) -> Resul
         .map(|p| norm2(sub(relative(a, p.0).0, relative(b, p.1).0)))
         .sum::<f64>();
     Ok(
-        json!({"matches":n,"reference":reference.len(),"candidate":candidate.len(),"alignment":"first matched SE3, no scale fit","interval":"adjacent matched poses","ate_rmse_units":(ate/n as f64).sqrt(),"rpe_rmse_units":multi[0]["translation"],"rpe_rmse_deg":multi[0]["rotation_deg"],"rpe":multi,"fit":fit(&pairs)?,"coverage":[n as f64/reference.len() as f64,n as f64/candidate.len() as f64],"tolerance_ns":tolerance_ns,"max_delta_ns":pairs.iter().map(|p|p.0.ns.abs_diff(p.1.ns)).max()}),
+        json!({"pairing":"mutual-nearest-earlier-tie","matches":n,"reference":reference.len(),"candidate":candidate.len(),"alignment":"first matched SE3, no scale fit","interval":"adjacent matched poses","ate_rmse_units":(ate/n as f64).sqrt(),"rpe_rmse_units":multi[0]["translation"],"rpe_rmse_deg":multi[0]["rotation_deg"],"rpe":multi,"fit":fit(&pairs)?,"coverage":[n as f64/reference.len() as f64,n as f64/candidate.len() as f64],"tolerance_ns":tolerance_ns,"max_delta_ns":pairs.iter().map(|p|p.0.ns.abs_diff(p.1.ns)).max()}),
     )
 }
 #[test]
@@ -177,5 +180,29 @@ fn scale_error_survives_alignment() -> Result<()> {
             .as_f64()
             .is_some_and(|v| v < 1e-6)
     );
+    Ok(())
+}
+
+#[test]
+fn exact_pairs_win_and_ties_prefer_earlier() -> Result<()> {
+    let p = |ns: i64| Pose {
+        ns,
+        position: [ns as f32, 0., 0.],
+        xyzw: [0., 0., 0., 1.],
+    };
+    let a = [100, 200, 300, 400].map(p);
+    let b = [91, 100, 200, 291, 300, 400].map(p);
+    let out = timed(&a, &b, 10)?;
+    assert_eq!(out["matches"], 4);
+    assert_eq!(out["max_delta_ns"], 0);
+    assert_eq!(out["ate_rmse_units"], 0.);
+    assert_eq!(out["coverage"], json!([1.0, 4.0 / 6.0]));
+    let c = [100, 110, 200].map(p);
+    assert_eq!(timed(&c, &[91, 100, 200].map(p), 10)?["max_delta_ns"], 0);
+    let mut tied = [105, 200].map(p);
+    tied[0].position = c[0].position;
+    assert_eq!(timed(&c, &tied, 5)?["ate_rmse_units"], 0.);
+    assert!(timed(&c, &tied, 4).is_err());
+    assert!(timed(&c, &[], 5).is_err());
     Ok(())
 }
