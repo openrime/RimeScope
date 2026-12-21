@@ -65,6 +65,53 @@ pub fn visual_pair(
 ) -> Result<([Scene; 2], [String; 2])> {
     read_pair(paths, root, crop, true, true)
 }
+fn camera_table(path: &Path, scene: &Scene) -> Result<Vec<[f64; 3]>> {
+    let meta: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path.join("manifest.json"))?)?;
+    let erp: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path.join("geometry/erp.json"))?)?;
+    let raw = meta["result"].get("output_camera").map(|m| &m["centers"]);
+    let native = meta["result"].get("frame_centers");
+    let mut table = None;
+    for field in [raw, native, erp.get("frame_centers")]
+        .into_iter()
+        .flatten()
+    {
+        let rows: Vec<[f64; 3]> = serde_json::from_value(field.clone())?;
+        if let Some(existing) = &table {
+            ensure!(existing == &rows, "conflicting frame centers");
+        } else {
+            table = Some(rows);
+        }
+    }
+    let Some(centers) = table else {
+        return scene
+            .frames
+            .iter()
+            .map(|f| {
+                scene
+                    .erp
+                    .centers
+                    .get(&f.index)
+                    .copied()
+                    .context("missing per-frame camera center, use visual review")
+            })
+            .collect();
+    };
+    ensure!(
+        scene.frames.len() == centers.len(),
+        "incomplete frame centers"
+    );
+    for (f, p) in scene.frames.iter().zip(&centers) {
+        if let Some(k) = scene.erp.centers.get(&f.index) {
+            ensure!(
+                k.iter().zip(p).all(|(a, b)| (a - b).abs() < 1e-8),
+                "key center mismatch"
+            );
+        }
+    }
+    Ok(centers)
+}
 fn read_pair(
     paths: [&Path; 2],
     root: &Path,
@@ -81,6 +128,11 @@ fn read_pair(
         aligned(&scenes[0], &scenes[1], visual_only),
         "clock, frame or camera mismatch"
     );
+    if !visual_only {
+        let l = camera_table(paths[0], &scenes[0])?;
+        let r = camera_table(paths[1], &scenes[1])?;
+        ensure!(l == r, "non-key or key output camera mismatch");
+    }
     let mut size = None;
     for (scene, dir) in scenes.iter_mut().zip(paths) {
         let path = crate::verify_video(dir, root)?;
@@ -160,4 +212,46 @@ fn rejects_shifted_clock_and_different_pose_keys() {
     b.erp.centers.clear();
     assert!(!aligned(&a, &b, true));
     assert!(!aligned(&a, &b, false));
+}
+
+#[test]
+fn reject_inconsistent_camera_evidence() -> Result<()> {
+    let d = std::env::temp_dir().join(format!("rimescope-p0-camera-{}", std::process::id()));
+    std::fs::create_dir(&d)?;
+    std::fs::create_dir(d.join("geometry"))?;
+    let mut s = Scene::default();
+    for i in 0..2 {
+        s.frames.push(rimescope_core::Frame {
+            index: i,
+            timing: None,
+            pair: None,
+            views: vec![],
+            metrics: vec![],
+        });
+    }
+    s.erp.centers.insert(0, [0.; 3]);
+    let erp = d.join("geometry/erp.json");
+    let file = d.join("manifest.json");
+    std::fs::write(
+        &file,
+        r#"{"result":{"output_camera":{"centers":[[0,0,0],[1,0,0]]}}}"#,
+    )?;
+    std::fs::write(&erp, r#"{"frame_centers":[[0,0,0],[1,0,0]]}"#)?;
+    assert_eq!(camera_table(&d, &s)?.len(), 2);
+    std::fs::write(&erp, r#"{"frame_centers":[[0,0,0],[2,0,0]]}"#)?;
+    assert!(camera_table(&d, &s).is_err());
+    std::fs::write(&file, r#"{"result":{}}"#)?;
+    std::fs::write(&erp, r#"{"frame_centers":[[0,0,0]]}"#)?;
+    assert!(camera_table(&d, &s).is_err());
+    std::fs::write(&erp, "{}")?;
+    assert!(camera_table(&d, &s).is_err());
+    std::fs::write(&file, r#"{"result":{"frame_centers":[[0,0,0],[1,0,0]]}}"#)?;
+    assert_eq!(camera_table(&d, &s)?.len(), 2);
+    s.erp.centers.insert(0, [0., 1., 0.]);
+    assert!(camera_table(&d, &s).is_err());
+    std::fs::remove_file(erp)?;
+    std::fs::remove_file(file)?;
+    std::fs::remove_dir(d.join("geometry"))?;
+    std::fs::remove_dir(d)?;
+    Ok(())
 }
