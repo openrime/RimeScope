@@ -10,9 +10,42 @@ pub struct Series {
     pub name: String,
     pub points: Vec<[f64; 5]>,
     pub channels: usize,
+    sources: std::collections::BTreeMap<&'static str, usize>,
+    rejected: usize,
 }
 impl Series {
+    fn quality(&self) -> serde_json::Value {
+        let mut duplicate = 0usize;
+        let mut backwards = 0usize;
+        let mut intervals = Vec::with_capacity(self.points.len());
+        for w in self.points.windows(2) {
+            let dt = w[1][0] - w[0][0];
+            if dt < 0. {
+                backwards += 1
+            } else if dt == 0. {
+                duplicate += 1
+            } else {
+                intervals.push(dt)
+            }
+        }
+        intervals.sort_unstable_by(f64::total_cmp);
+        let quantile = |q: usize| {
+            intervals
+                .get(intervals.len().saturating_sub(1) * q / 100)
+                .copied()
+        };
+        let limit = quantile(50).map(|dt| dt * 3.);
+        let gaps = limit.map(|t| intervals.iter().filter(|&&v| v > t).count());
+        serde_json::json!({"channel":self.name,"samples":self.points.len(),"rejected":self.rejected,"clock_counts":self.sources,
+            "duplicates":duplicate,"backwards":backwards,"gap_count":gaps,"gap_threshold_ms":limit,
+            "positive_dt_ms":{"p50":quantile(50),"p95":quantile(95),"max":intervals.last()}})
+    }
     fn add(&mut self, t: f64, v: &[f64]) {
+        self.push(t, v, "parser")
+    }
+    fn push(&mut self, t: f64, v: &[f64], clock: &'static str) {
+        self.rejected += 1;
+
         if v.len() != self.channels || !t.is_finite() || !v.iter().all(|n| n.is_finite()) {
             return;
         }
@@ -24,22 +57,26 @@ impl Series {
                 return;
             }
         }
+        self.rejected -= 1;
+        *self.sources.entry(clock).or_default() += 1;
         self.points.push(p)
     }
-    fn gps(&mut self, t: f64, lat: f64, lon: f64) {
+    fn gps(&mut self, t: f64, lat: f64, lon: f64, source: &'static str) {
         if lat.abs() <= 90. && lon.abs() <= 180. {
-            self.add(t, &[lat, lon])
+            self.push(t, &[lat, lon], source)
         }
     }
 }
 pub struct Sensors {
     pub camera: String,
     pub data: [Series; 6],
+    pub timing: serde_json::Value,
 }
 impl Sensors {
     fn new(camera: String) -> Self {
         Self {
             camera,
+            timing: serde_json::Value::Null,
             data: [
                 ("Gyro deg/s", 3),
                 ("ACCL m/s²", 3),
@@ -56,6 +93,7 @@ impl Sensors {
         }
     }
     fn finish(mut self) -> Self {
+        self.timing = serde_json::json!({"version":1,"order":"decoder output before display sorting","channels":self.data.iter().map(Series::quality).collect::<Vec<_>>()});
         for d in &mut self.data {
             d.points.sort_by(|a, b| a[0].total_cmp(&b[0]));
         }
@@ -79,10 +117,37 @@ fn valid_profile(v: &serde_json::Value) -> bool {
             "exposure_seconds",
         ]
         .iter()
-        .any(|k| v[*k].as_str().is_some_and(|s| s.len() == 4))
+        .any(|k| v.get(*k).is_some())
+        && [
+            "current",
+            "target",
+            "gyro",
+            "accel",
+            "gps9",
+            "exposure_seconds",
+            "link",
+            "offsets_us",
+        ]
+        .iter()
+        .all(|k| {
+            v.get(*k)
+                .is_none_or(|f| f.as_str().is_some_and(|s| s.len() == 4 && s.is_ascii()))
+        })
+        && v.get("bases_us").is_none_or(|f| {
+            f.as_array().is_some_and(|arr| {
+                !arr.is_empty()
+                    && arr
+                        .iter()
+                        .all(|f| f.as_str().is_some_and(|s| s.len() == 4 && s.is_ascii()))
+            })
+        })
+        && v.get("exposure_byte").is_none_or(serde_json::Value::is_u64)
 }
 #[test]
 fn reject_unknown_version() {
+    assert!(!valid_profile(
+        &serde_json::json!({"gyro":"RATE","current":"bad"})
+    ));
     assert!(valid_profile(
         &serde_json::json!({"gyro":"RATE","version":1})
     ));
@@ -90,37 +155,97 @@ fn reject_unknown_version() {
         &serde_json::json!({"gyro":"RATE","version":2})
     ));
 }
-fn profile(path: &Path) -> Result<Option<serde_json::Value>> {
+fn extension(path: &Path) -> Result<String> {
     let ext = path
         .extension()
+        .and_then(|e| e.to_str())
         .unwrap_or_default()
-        .to_string_lossy()
         .to_ascii_lowercase();
-    if !ext.bytes().all(|c| c.is_ascii_alphanumeric()) {
-        return Ok(None);
-    }
-    let file = std::env::current_exe()?
-        .with_file_name("profiles")
-        .join(format!("{ext}.json"));
-    if !file.try_exists()? {
-        return Ok(None);
-    }
-    let v: serde_json::Value = serde_json::from_reader(File::open(&file)?)?;
+    ensure!(
+        !ext.is_empty() && ext.bytes().all(|c| c.is_ascii_alphanumeric()),
+        "expected a media file extension"
+    );
+    Ok(format!("{ext}.json"))
+}
+fn user_profiles() -> Option<std::path::PathBuf> {
+    let get = |k: &str| {
+        std::env::var_os(k)
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    let root = if cfg!(windows) {
+        get("APPDATA")
+    } else {
+        get("XDG_CONFIG_HOME").or_else(|| get("HOME").map(|p| p.join(".config")))
+    };
+    root.map(|p| p.join("RimeScope/profiles"))
+}
+fn read_profile(path: &Path) -> Result<serde_json::Value> {
+    let v: serde_json::Value = serde_json::from_reader(
+        File::open(path).with_context(|| format!("Open profile {}", path.display()))?,
+    )
+    .with_context(|| format!("Parse profile {}", path.display()))?;
     ensure!(
         valid_profile(&v),
         "Invalid or unsupported sensor profile {}",
-        file.display()
+        path.display()
     );
-    Ok(Some(v))
+    Ok(v)
+}
+pub fn install_profile(media: &Path, file: &Path) -> Result<std::path::PathBuf> {
+    let value = read_profile(file)?;
+    let dir = user_profiles().context("User profile directory unavailable")?;
+    let target = dir.join(extension(media)?);
+    std::fs::create_dir_all(dir)?;
+    if target.try_exists()? {
+        ensure!(
+            read_profile(&target)? == value,
+            "A different profile exists at {}",
+            target.display()
+        );
+    } else {
+        serde_json::to_writer_pretty(File::create_new(&target)?, &value)?;
+    }
+    Ok(target)
+}
+fn profile(path: &Path, explicit: Option<&Path>) -> Result<Option<serde_json::Value>> {
+    if let Some(file) = explicit {
+        return read_profile(file).map(Some);
+    }
+    if let Some(file) = std::env::var_os("RIMESCOPE_PROFILE") {
+        return read_profile(Path::new(&file)).map(Some);
+    }
+    let Ok(name) = extension(path) else {
+        return Ok(None);
+    };
+    for dir in [
+        user_profiles(),
+        Some(std::env::current_exe()?.with_file_name("profiles")),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let file = dir.join(&name);
+        if file.try_exists()? {
+            return read_profile(&file).map(Some);
+        }
+    }
+    Ok(None)
 }
 pub fn load(path: &Path) -> Result<Sensors> {
-    if let Some(p) = profile(path)? {
+    load_profile(path, None)
+}
+pub fn load_profile(path: &Path, explicit: Option<&Path>) -> Result<Sensors> {
+    if let Some(p) = profile(path, explicit)? {
         return mapped(&crate::movie::open(path)?, &p);
     }
     external(path)
 }
 pub fn load_movie(movie: &Movie) -> Result<Sensors> {
-    if let Some(p) = profile(&movie.path)? {
+    movie_profile(movie, None)
+}
+pub fn movie_profile(movie: &Movie, explicit: Option<&Path>) -> Result<Sensors> {
+    if let Some(p) = profile(&movie.path, explicit)? {
         return mapped(movie, &p);
     }
     external(&movie.path)
@@ -148,7 +273,7 @@ fn mapped(movie: &Movie, p: &serde_json::Value) -> Result<Sensors> {
     let mut file = File::open(&movie.path)?;
     let mut out = Sensors::new("GPMF · mapped".into());
     let mut bad = 0;
-    let mut estimated = 0;
+    let mut empty_fields = 0;
     let mut gps_clock = None;
     for packet in &movie.packets {
         let Ok(fields) = read(&mut file, packet) else {
@@ -179,7 +304,7 @@ fn mapped(movie: &Movie, p: &serde_json::Value) -> Result<Sensors> {
                     .and_then(scalar)
                     && x > 0.
                 {
-                    d.add(ms, &[x * 1000.])
+                    d.push(ms, &[x * 1000.], "packet_pts")
                 }
                 continue;
             }
@@ -191,7 +316,7 @@ fn mapped(movie: &Movie, p: &serde_json::Value) -> Result<Sensors> {
                         let stamp = (val(20), val(24));
                         if matches!(val(32), 2 | 3) && (stamp == (0, 0) || gps_clock != Some(stamp))
                         {
-                            d.gps(ms, val(0) as f64 / 1e7, val(4) as f64 / 1e7);
+                            d.gps(ms, val(0) as f64 / 1e7, val(4) as f64 / 1e7, "packet_pts");
                             gps_clock = Some(stamp)
                         }
                     }
@@ -211,8 +336,8 @@ fn mapped(movie: &Movie, p: &serde_json::Value) -> Result<Sensors> {
                 bad += 1;
                 continue;
             }
-            if times.is_none() {
-                estimated += 1;
+            if f.count == 0 {
+                empty_fields += 1;
             }
             for (i, row) in f.bytes.chunks_exact(f.width).enumerate() {
                 let mut v = [0.; 4];
@@ -226,12 +351,25 @@ fn mapped(movie: &Movie, p: &serde_json::Value) -> Result<Sensors> {
                     .as_ref()
                     .and_then(|a| a.get(i))
                     .map_or(ms, |u| *u as f64 / 1000.);
-                d.add(t, &v[..d.channels])
+                d.push(
+                    t,
+                    &v[..d.channels],
+                    if times.as_ref().and_then(|a| a.get(i)).is_some() {
+                        "mapped"
+                    } else {
+                        "estimated_pts"
+                    },
+                )
             }
         }
     }
+    let estimated: usize = out
+        .data
+        .iter()
+        .filter_map(|d| d.sources.get("estimated_pts"))
+        .sum();
     out.camera.push_str(&format!(
-        " · profile {} · {estimated} PTS-estimated motion samples · GPS/exposure use packet PTS",
+        " · profile {} · {estimated} PTS-estimated motion samples · GPS/exposure use packet PTS · {empty_fields} empty motion fields",
         if p.get("version").is_some() {
             "v1"
         } else {
@@ -247,7 +385,7 @@ fn mapped(movie: &Movie, p: &serde_json::Value) -> Result<Sensors> {
 fn external(path: &Path) -> Result<Sensors> {
     let mut f = File::open(path)?;
     let len = f.metadata()?.len();
-    let input=telemetry_parser::Input::from_stream(&mut f,len,path,|_|{},Default::default()).context("No supported telemetry. For custom GPMF install profiles/<extension>.json beside the application.")?;
+    let input=telemetry_parser::Input::from_stream(&mut f,len,path,|_|{},Default::default()).context("No supported telemetry. For custom GPMF select a JSON profile or set RIMESCOPE_PROFILE.")?;
     let mut out = Sensors::new(format!(
         "{} {}",
         input.camera_type(),
@@ -303,7 +441,12 @@ fn external(path: &Path) -> Result<Sensors> {
                 if s.is_acquired && s.unix_timestamp.is_finite() {
                     let t = *gps_start.get_or_insert(s.unix_timestamp);
                     data[5].name = "GPS (estimated time)".into();
-                    data[5].gps((s.unix_timestamp - t) * 1000., s.lat, s.lon)
+                    data[5].gps(
+                        (s.unix_timestamp - t) * 1000.,
+                        s.lat,
+                        s.lon,
+                        "relative_gps_estimate",
+                    )
                 }
             }
         }
@@ -313,11 +456,11 @@ fn external(path: &Path) -> Result<Sensors> {
 #[test]
 fn invalid_data_is_not_a_fix_or_pose() {
     let mut s = Sensors::new("test".into());
-    s.data[5].gps(0., 91., 10.);
-    s.data[5].gps(0., 1., f64::NAN);
+    s.data[5].gps(0., 91., 10., "parser");
+    s.data[5].gps(0., 1., f64::NAN, "parser");
     s.data[3].add(0., &[0.; 4]);
     assert!(s.data.iter().all(|d| d.points.is_empty()));
-    s.data[5].gps(1., 47., -122.);
+    s.data[5].gps(1., 47., -122., "parser");
     s.data[3].add(0., &[1., 0., 0., 0.]);
     assert_eq!(s.data[5].points[0][2], -122.);
     assert_eq!(s.data[3].points.len(), 1);
@@ -424,4 +567,20 @@ fn clock_prefixed_device_and_damaged_tail() -> Result<()> {
     assert_eq!(s.data[4].points[0], [3.2, 0., 1., 0., 0.]);
     assert_eq!(s.data[5].points[0][2], -122.);
     Ok(())
+}
+
+#[test]
+fn acquisition_order_survives_display_sort() {
+    let mut s = Sensors::new(String::new());
+    for t in [0., 1., 1., 0., 1., 2., 20.] {
+        s.data[2].push(t, &[1.], "packet_pts");
+    }
+    let s = s.finish();
+    let m = &s.timing["channels"][2];
+    assert_eq!(m["backwards"], 1);
+    assert_eq!(m["duplicates"], 1);
+    assert_eq!(m["gap_count"], 1);
+    assert_eq!(m["clock_counts"]["packet_pts"], 7);
+    assert_eq!(m["positive_dt_ms"]["max"], 18.);
+    assert_eq!(s.data[2].points[1][0], 0.);
 }

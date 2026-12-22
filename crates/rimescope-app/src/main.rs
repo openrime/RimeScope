@@ -10,6 +10,50 @@ fn main() -> Result<()> {
     if args.peek().is_none() {
         return lab::show(args);
     }
+    if args.next_if(|a| a == "held").is_some() {
+        let path =
+            std::path::PathBuf::from(args.next().context(
+                "held BUNDLE [--bottom] [--track ID] [--pixel FRAME EYE X Y] [OUTPUT.rrd]",
+            )?);
+        let mut scene = rimescope_io::load(&path)?;
+        if args.next_if(|a| a == "--bottom").is_some() {
+            scene.held.retain(|h| h.first_row >= 0.75);
+        }
+        if args.next_if(|a| a == "--track").is_some() {
+            let id: u32 = args
+                .next()
+                .context("expected track ID")?
+                .to_string_lossy()
+                .parse()?;
+            scene.held.retain(|h| h.track == id);
+        }
+        if args.next_if(|a| a == "--pixel").is_some() {
+            let mut next = || {
+                args.next()
+                    .map(|v| v.to_string_lossy().into_owned())
+                    .context("expected frame, eye and sensor x/y")
+            };
+            let frame: i64 = next()?.parse()?;
+            let eye: u8 = next()?.parse()?;
+            let x: f32 = next()?.parse()?;
+            let y: f32 = next()?.parse()?;
+            anyhow::ensure!(
+                x.is_finite() && y.is_finite() && eye < 2,
+                "invalid pixel query"
+            );
+            scene.held.retain(|h| h.frame == frame && h.eye == eye);
+            let distance =
+                |h: &rimescope_core::HeldPoint| (h.observed[0] - x).hypot(h.observed[1] - y);
+            scene
+                .held
+                .sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+            scene.held.truncate(1);
+        }
+        anyhow::ensure!(!scene.held.is_empty(), "no matching held endpoints");
+        let out = args.next().map(std::path::PathBuf::from);
+        anyhow::ensure!(args.next().is_none(), "unexpected option");
+        return rimescope_rerun::held_view(&path, &scene, out.as_deref());
+    }
     if args.next_if(|a| a == "models").is_some() {
         let a = std::path::PathBuf::from(args.next().context("models RUN_A RUN_B")?);
         let b = std::path::PathBuf::from(args.next().context("missing second run")?);

@@ -5,6 +5,62 @@ fn main() -> Result<()> {
         args.next()
             .context("usage: rimescope-cli INPUT [MEDIA_ROOT]")?,
     );
+    if path == std::path::Path::new("erp-rotation") {
+        let mut values = args.collect::<Vec<_>>();
+        anyhow::ensure!(
+            (4..=5).contains(&values.len()),
+            "erp-rotation WIDTH INPUT.gray AXIS DEGREES [PREDICTED.gray]"
+        );
+        let predicted = if values.len() == 5 {
+            values.pop().map(std::path::PathBuf::from)
+        } else {
+            None
+        };
+        let report = rimescope_io::erp::rotation(
+            values[0].to_string_lossy().parse()?,
+            values[1].as_ref(),
+            &values[2].to_string_lossy(),
+            values[3].to_string_lossy().parse()?,
+            predicted.as_deref(),
+        )?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    if path == std::path::Path::new("erp-quality") {
+        let width = args
+            .next()
+            .context("expected ERP width")?
+            .to_string_lossy()
+            .parse()?;
+        let reference = args.next().context("expected reference gray8")?;
+        let candidate = args.next().context("expected candidate gray8")?;
+        let mask = args.next().map(std::path::PathBuf::from);
+        anyhow::ensure!(args.next().is_none(), "unexpected argument");
+        let report = rimescope_io::erp::files(
+            width,
+            reference.as_ref(),
+            candidate.as_ref(),
+            mask.as_deref(),
+        )?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    if path == std::path::Path::new("paired-runs") {
+        let base = args
+            .next()
+            .context("paired-runs BASE.json CANDIDATE.json")?;
+        let other = args.next().context("missing candidate record")?;
+        anyhow::ensure!(args.next().is_none(), "unexpected run argument");
+        let report = rimescope_io::runs::files(base.as_ref(), other.as_ref())?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    if path == std::path::Path::new("held-report") {
+        let dir = args.next().context("held-report BUNDLE NEW_DIRECTORY")?;
+        let out = args.next().context("expected report directory")?;
+        anyhow::ensure!(args.next().is_none(), "unexpected report argument");
+        return rimescope_io::metrics::report_endpoints(dir.as_ref(), out.as_ref());
+    }
     if path == std::path::Path::new("ledger") {
         let dir = args.next().context("ledger ROOT")?;
         println!(
@@ -25,7 +81,17 @@ fn main() -> Result<()> {
         } else {
             0
         };
-        let report = rimescope_io::evaluation::timed(&a.poses, &b.poses, tolerance)?;
+        let mut args = args.peekable();
+        let gap = if args.next_if(|arg| arg == "--gap-ns").is_some() {
+            args.next()
+                .context("gap threshold ns")?
+                .to_string_lossy()
+                .parse()?
+        } else {
+            rimescope_io::evaluation::DEFAULT_GAP_NS
+        };
+        anyhow::ensure!(args.len() <= 1, "unexpected evaluation arguments");
+        let report = rimescope_io::evaluation::with_gap(&a.poses, &b.poses, tolerance, gap)?;
         println!("{report}");
         if let Some(out) = args.next() {
             std::io::Write::write_all(
@@ -247,11 +313,22 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
-    if path == std::path::Path::new("brand") {
-        println!(
-            "{}",
-            rimescope_io::tags::brand(args.next().context("brand FILE")?.as_ref())?
-        );
+    if path == std::path::Path::new("brand") || path == std::path::Path::new("sensor-quality") {
+        let file = args.next().context("expected media file")?;
+        let profile = match args.next() {
+            Some(opt) if opt == "--profile" => Some(std::path::PathBuf::from(
+                args.next().context("expected --profile JSON")?,
+            )),
+            None => None,
+            _ => anyhow::bail!("expected --profile JSON"),
+        };
+        anyhow::ensure!(args.next().is_none(), "unexpected profile arguments");
+        let data = rimescope_io::sensors::load_profile(file.as_ref(), profile.as_deref())?;
+        if path.ends_with("brand") {
+            println!("{}", data.summary())
+        } else {
+            println!("{}", serde_json::to_string_pretty(&data.timing)?)
+        }
         return Ok(());
     }
     if path == std::path::Path::new("map") {

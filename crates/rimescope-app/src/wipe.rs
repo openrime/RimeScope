@@ -174,7 +174,12 @@ impl eframe::App for Wipe {
                         .save_file()
                 {
                     self.status = (|| -> anyhow::Result<()> {
-                        let doc = self.annotations.document(&self.marks, &self.source, crop)?;
+                        let id = self.scenes[0].erp.camera_digest.as_deref().ok_or_else(|| {
+                            anyhow::anyhow!("Use a camera-verified comparison to save annotations")
+                        })?;
+                        let doc = self
+                            .annotations
+                            .document(&self.marks, &self.source, crop, id)?;
                         serde_json::to_writer_pretty(std::fs::File::create_new(p)?, &doc)?;
                         Ok(())
                     })()

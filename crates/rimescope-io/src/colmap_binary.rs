@@ -120,8 +120,7 @@ pub(super) fn load(path: &Path) -> Result<Scene> {
     let mut ids = HashSet::new();
     for _ in 0..f.count(10_000_000)? {
         ensure!(ids.insert(f.u64()?), "duplicate point ID");
-        s.landmarks
-            .push([f.real()? as f32, f.real()? as f32, f.real()? as f32]);
+        s.landmarks.push([f.real()?, f.real()?, f.real()?]);
         s.colors.push(f.bytes()?);
         f.real()?;
         f.skip(8)?;

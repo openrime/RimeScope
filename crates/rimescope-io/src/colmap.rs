@@ -69,8 +69,8 @@ fn pose(
             1. - s * (x * x + y * y),
         ],
     ];
-    let center: [f32; 3] =
-        std::array::from_fn(|k| -(axes[0][k] * tx + axes[1][k] * ty + axes[2][k] * tz) as f32);
+    let center: [f64; 3] =
+        std::array::from_fn(|k| -(axes[0][k] * tx + axes[1][k] * ty + axes[2][k] * tz));
     ensure!(
         center.iter().all(|x| x.is_finite()),
         "camera center overflow"
@@ -80,7 +80,7 @@ fn pose(
         name,
         model,
         center,
-        axes: axes.map(|v| v.map(|x| x as f32)),
+        axes,
     })
 }
 pub fn load(path: &Path) -> Result<Scene> {
@@ -149,11 +149,9 @@ pub fn load(path: &Path) -> Result<Scene> {
             "invalid point row"
         );
         number(f[7])?;
-        scene.landmarks.push([
-            number(f[1])? as f32,
-            number(f[2])? as f32,
-            number(f[3])? as f32,
-        ]);
+        scene
+            .landmarks
+            .push([number(f[1])?, number(f[2])?, number(f[3])?]);
         scene
             .colors
             .push([f[4].parse()?, f[5].parse()?, f[6].parse()?]);

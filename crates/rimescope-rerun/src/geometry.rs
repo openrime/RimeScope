@@ -45,7 +45,7 @@ fn layout() -> (Blueprint, Cameras) {
             tracked("Follow", "/slam", "/slam/follow"),
         ])
         .into(),
-        tracked("3DGS · Rig midpoint", "/model", "/model/camera"),
+        tracked("3DGS · Virtual output", "/model", "/model/camera"),
     ]);
     let visual = Horizontal::new([film.into(), maps.into()]).with_column_shares(vec![0.56, 0.44]);
     let imu = Horizontal::new([
@@ -254,6 +254,12 @@ fn log(rec: &rr::RecordingStream, s: &Scene, v: Signals, keys: bool) -> Result<(
         s.gaussians.as_deref().context("model missing")?,
         None,
     )?;
+    let origin = crate::Origin::new(s);
+    origin.record(rec)?;
+    rec.log_static(
+        "model/gaussians",
+        &rr::Transform3D::from_translation(origin.point([0.; 3])),
+    )?;
     rec.log_static("model/gaussians", &splats)?;
     let mut motion = motion::Playback::new(rec, s, &v.gps)?;
     let mut shown = 0;
@@ -264,7 +270,11 @@ fn log(rec: &rr::RecordingStream, s: &Scene, v: Signals, keys: bool) -> Result<(
         let ns = time(clock[0], first[0])?;
         rec.set_duration_secs("video", ns as f64 * 1e-9);
         rec.set_time_sequence("frame", f.index);
-        motion.frame(rec, clock[0])?;
+        motion.frame(
+            rec,
+            clock[0],
+            s.erp.output(f.index).map(|&c| origin.point(c)),
+        )?;
         if center.is_some() {
             let p = s
                 .poses
@@ -274,8 +284,8 @@ fn log(rec: &rr::RecordingStream, s: &Scene, v: Signals, keys: bool) -> Result<(
             rec.log(
                 "slam/camera",
                 &rr::Transform3D::from_translation_rotation(
-                    p.position,
-                    rr::Quaternion::from_xyzw(p.xyzw),
+                    origin.point(p.position),
+                    rr::Quaternion::from_xyzw(p.xyzw.map(|x| x as f32)),
                 ),
             )?;
         } else {
@@ -358,9 +368,14 @@ fn configure(rec: &rr::RecordingStream, s: &Scene) -> Result<()> {
         .values()
         .nth(s.erp.centers.len() / 2)
         .context("no ERP midpoint")?;
+    let origin = crate::Origin::new(s);
+    let pos = origin.offset(pos);
     let look: [f32; 3] = std::array::from_fn(|i| (pos[i] + s.erp.axes[2][i]) as f32);
     camera.set_time_sequence("blueprint", 0);
-    let (up, level) = reference_plane(s.erp.axes[1], s.erp.centers.values().copied())?;
+    let (up, level) = reference_plane(
+        s.erp.axes[1],
+        s.erp.centers.values().map(|&p| origin.offset(p)),
+    )?;
     for (model_path, entity) in paths {
         let slam = entity.starts_with("/slam/");
         camera.log(

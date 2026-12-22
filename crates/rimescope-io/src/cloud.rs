@@ -52,10 +52,10 @@ fn points(input: &mut impl BufRead, s: &mut Scene) -> Result<bool> {
             Encoding::BinaryLittleEndian => parser.read_little_endian_element(input, v)?,
             Encoding::BinaryBigEndian => parser.read_big_endian_element(input, v)?,
         };
-        let axis = |key: &str| -> Result<f32> {
+        let axis = |key: &str| -> Result<f64> {
             let x = match row.get(key) {
-                Some(Property::Double(x)) => *x as f32,
-                Some(Property::Float(x)) => *x,
+                Some(Property::Double(x)) => *x,
+                Some(Property::Float(x)) => f64::from(*x),
                 _ => anyhow::bail!("expected float or double {key}"),
             };
             ensure!(x.is_finite(), "invalid coordinate");
@@ -91,5 +91,14 @@ fn binary_rgb_and_invalid_gaussian() -> Result<()> {
     let mut bad =
         &b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float f_dc_0\nend_header\n1\n"[..];
     assert!(points(&mut bad, &mut s).is_err());
+    Ok(())
+}
+
+#[test]
+fn double_precision_cloud() -> Result<()> {
+    let mut s = Scene::default();
+    let mut raw=&b"ply\nformat ascii 1.0\nelement vertex 1\nproperty double x\nproperty double y\nproperty double z\nend_header\n500000.01 0 0\n"[..];
+    assert!(points(&mut raw, &mut s)?);
+    assert_eq!(s.landmarks[0][0], 500000.01);
     Ok(())
 }

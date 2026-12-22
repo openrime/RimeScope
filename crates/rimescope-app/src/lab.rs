@@ -125,6 +125,21 @@ impl Lab {
             b.landmarks.len(),
             rimescope_io::metrics::errors(&b)
         );
+        if !b.held.is_empty() {
+            let groups = rimescope_io::metrics::endpoint_summary(&b);
+            for g in groups.as_array().into_iter().flatten() {
+                report.push_str(&format!(
+                    "\nHeld · eye {} · {} · scored {}/{} · P95 {}",
+                    g["eye"],
+                    g["first_sensor_row"].as_str().unwrap_or_default(),
+                    g["angle_deg"]["count"],
+                    g["eligible"],
+                    g["angle_deg"]["p95"]
+                        .as_f64()
+                        .map_or("n/a".into(), |v| format!("{v:.2}°"))
+                ));
+            }
+        }
         if !self.reference.is_empty() {
             let a = rimescope_io::load(Path::new(&self.reference))?;
             anyhow::ensure!(a.clock == b.clock, "clock mismatch");

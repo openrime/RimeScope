@@ -67,6 +67,31 @@ pub(super) fn read(path: &Path, m: &serde_json::Value, mut s: Scene) -> Result<S
             s.eye_jpeg.push([read(0)?, read(1)?]);
         }
     }
+    if let Some(count) = m.get("held_endpoints") {
+        let mut reader = csv::Reader::from_path(path.join("geometry/heldout.csv"))?;
+        let base = "frame,eye,track,u_px,v_px,pred_u_px,pred_v_px,row_delta_us,x,y,z,parallax_deg,error_deg,first_row,support,source_pts_us";
+        let header = reader.headers()?;
+        ensure!(
+            header.iter().eq(base.split(','))
+                || header.iter().eq(base.split(',').chain(["incidence_deg"])),
+            "invalid held endpoint header"
+        );
+        let data = reader.records().collect::<Result<Vec<_>, _>>()?;
+        ensure!(
+            count.as_u64() == Some(data.len() as u64),
+            "incorrect holdout count"
+        );
+        let mut unique = std::collections::BTreeSet::new();
+        for row in data {
+            let h = endpoint(&row)?;
+            ensure!(
+                unique.insert((h.eye, h.track))
+                    && times.get(&h.frame).map(|t| t[h.eye as usize]) == Some(row[15].parse()?),
+                "duplicate or unsynchronized endpoint"
+            );
+            s.held.push(h);
+        }
+    }
     let count = m["observations"]
         .as_u64()
         .context("missing observation count")?;
@@ -113,4 +138,82 @@ pub(super) fn read(path: &Path, m: &serde_json::Value, mut s: Scene) -> Result<S
             });
     }
     Ok(s)
+}
+
+fn endpoint(r: &csv::StringRecord) -> Result<rimescope_core::HeldPoint> {
+    ensure!(matches!(r.len(), 16 | 17), "invalid endpoint record");
+    let num = |i: usize| -> Result<f64> {
+        let x = r[i].parse::<f64>()?;
+        ensure!(x.is_finite(), "invalid coordinate");
+        Ok(x)
+    };
+    let uv = |i| -> Result<[f32; 2]> {
+        let p = [num(i)? as f32, num(i + 1)? as f32];
+        ensure!(p.iter().all(|x| x.is_finite()), "invalid pixel");
+        Ok(p)
+    };
+    let mut h = rimescope_core::HeldPoint {
+        frame: r[0].parse()?,
+        eye: r[1].parse()?,
+        track: r[2].parse()?,
+        observed: uv(3)?,
+        predicted: None,
+        xyz: None,
+        row_delta_us: num(7)?,
+        parallax_deg: None,
+        error_deg: None,
+        incidence_deg: if r.get(16).is_some_and(|s| !s.is_empty()) {
+            let angle = num(16)?;
+            ensure!((0.0..=180.).contains(&angle), "invalid incidence angle");
+            Some(angle)
+        } else {
+            None
+        },
+        first_row: num(13)?,
+        support: r[14].parse()?,
+    };
+    ensure!(
+        h.eye < 2 && h.support >= 3 && (0.0..=1.0).contains(&h.first_row),
+        "invalid holdout record"
+    );
+    if (8..=12).any(|i| !r[i].is_empty()) {
+        h.xyz = Some([num(8)?, num(9)?, num(10)?]);
+        let p = num(11)?;
+        let e = num(12)?;
+        ensure!(
+            (0.0..=180.).contains(&p) && (0.0..=180.).contains(&e),
+            "invalid endpoint angles"
+        );
+        h.parallax_deg = Some(p);
+        h.error_deg = Some(e);
+    }
+    if !r[5].is_empty() || !r[6].is_empty() {
+        ensure!(h.xyz.is_some(), "prediction without geometry");
+        h.predicted = Some(uv(5)?);
+    }
+    Ok(h)
+}
+
+#[test]
+fn holdout_is_distinct_from_training() -> Result<()> {
+    let record = |s: &str| csv::StringRecord::from(s.split(',').collect::<Vec<_>>());
+    let point = endpoint(&record("12,1,7,3,4,6,8,0,1,2,3,4,5,0.9,3,400"))?;
+    assert_eq!(point.pixel_error(), Some(5.));
+    assert_eq!(point.incidence_deg, None);
+    let base = "12,1,7,3,4,,,0,,,,,,0.9,3,400,";
+    for bad in ["NaN", "-0.01", "181", "inf"] {
+        assert!(endpoint(&record(&format!("{base}{bad}"))).is_err());
+    }
+    assert_eq!(
+        endpoint(&record(&format!("{base}90")))?.incidence_deg,
+        Some(90.)
+    );
+    assert_eq!(point.xyz, Some([1., 2., 3.]));
+    assert!(endpoint(&record("12,1,7,3,4,6,8,0,,,,,,0.9,3,400")).is_err());
+    assert!(
+        endpoint(&record("12,1,7,3,4,,,0,,,,,,0.9,3,400"))?
+            .xyz
+            .is_none()
+    );
+    Ok(())
 }
