@@ -19,8 +19,8 @@ pub fn show(
     let mode = crop.map_or_else(|| "preview".into(), |[x, y]| format!("1:1 crop at {x},{y}"));
     let image = |label: &str, path: &str| Spatial2DView::new(label).with_origin(path.to_owned());
     let pair = Horizontal::new([
-        image(&format!("A · {}", &models[0][..12]), "/a").into(),
-        image(&format!("B · {}", &models[1][..12]), "/b").into(),
+        image(&format!("A · {:.12}", models[0]), "/a").into(),
+        image(&format!("B · {:.12}", models[1]), "/b").into(),
     ]);
     let plots = Horizontal::new([
         image("Absolute RGB difference × 8", "/diff").into(),

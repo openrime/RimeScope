@@ -13,14 +13,18 @@ use std::{
 
 #[path = "depth.rs"]
 pub mod depth;
+#[path = "panorama.rs"]
+pub mod panorama;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Provider {
+    Panorama,
     Depth,
     Colmap,
     Brush,
     Stella,
 }
-pub const REGISTRY: [(Provider, &str); 4] = [
+pub const REGISTRY: [(Provider, &str); 5] = [
+    (Provider::Panorama, "Panorama · external"),
     (Provider::Depth, "Depth · external"),
     (Provider::Stella, "stella_vslam · monocular"),
     (Provider::Colmap, "COLMAP · sparse SfM"),

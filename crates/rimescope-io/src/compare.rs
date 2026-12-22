@@ -3,6 +3,30 @@ use anyhow::{Context, Result, ensure};
 use rimescope_core::Scene;
 use std::path::Path;
 
+pub fn label(id: &str) -> &str {
+    id.get(..12).unwrap_or(id)
+}
+
+#[test]
+fn model_free_is_explicit_and_not_a_fake_digest() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("scope-reference-{}", std::process::id()));
+    std::fs::create_dir(&dir)?;
+    let file = dir.join("manifest.json");
+    let mut doc =
+        serde_json::json!({"gaussians":0,"result":{"source":"0".repeat(64),"map_sha256":null}});
+    std::fs::write(&file, doc.to_string())?;
+    assert!(identity(&dir).is_err());
+    doc["result"]["reference_mode"] = serde_json::json!("calibrated-pair-no-gaussians");
+    std::fs::write(&file, doc.to_string())?;
+    let id = identity(&dir)?;
+    assert_eq!(label(&id.1), "model-free");
+    doc["result"]["map_sha256"] = serde_json::json!("1".repeat(64));
+    std::fs::write(&file, doc.to_string())?;
+    assert!(identity(&dir).is_err());
+    std::fs::remove_file(file)?;
+    std::fs::remove_dir(dir)?;
+    Ok(())
+}
 pub fn identity(path: &Path) -> Result<(String, String)> {
     let meta: serde_json::Value =
         serde_json::from_slice(&std::fs::read(path.join("manifest.json"))?)?;
@@ -16,7 +40,19 @@ pub fn identity(path: &Path) -> Result<(String, String)> {
         );
         Ok(s.to_owned())
     };
-    Ok((hash("source")?, hash("map_sha256")?))
+    let model = if meta["result"]["reference_mode"] == "calibrated-pair-no-gaussians" {
+        ensure!(
+            meta["gaussians"] == 0
+                && meta["result"]
+                    .get("map_sha256")
+                    .is_some_and(serde_json::Value::is_null),
+            "ambiguous reference"
+        );
+        "model-free".to_owned()
+    } else {
+        hash("map_sha256")?
+    };
+    Ok((hash("source")?, model))
 }
 fn aligned(a: &Scene, b: &Scene, visual_only: bool) -> bool {
     a.clock == "panorama-pts-end-v1"

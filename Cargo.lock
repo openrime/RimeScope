@@ -11319,6 +11319,8 @@ dependencies = [
  "anyhow",
  "eframe",
  "image",
+ "nalgebra",
+ "ply-rs-bw",
  "rfd",
  "rimescope-core",
  "rimescope-io",

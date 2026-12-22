@@ -82,8 +82,8 @@ impl eframe::App for Wipe {
         let n = a.frames.len();
         ui.heading(format!(
             "A {}    B {}   ·   {}",
-            &self.labels[0][..12],
-            &self.labels[1][..12],
+            rimescope_io::compare::label(&self.labels[0]),
+            rimescope_io::compare::label(&self.labels[1]),
             if self.labels[0] == self.labels[1] {
                 "same model"
             } else {

@@ -5,6 +5,40 @@ fn main() -> Result<()> {
         args.next()
             .context("usage: rimescope-cli INPUT [MEDIA_ROOT]")?,
     );
+    if path == std::path::Path::new("panorama") {
+        use rimescope_io::runner::panorama::{self, Window};
+        let args = args.map(std::path::PathBuf::from).collect::<Vec<_>>();
+        if let [run] = args.as_slice() {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&panorama::inspect(run)?)?
+            );
+            return Ok(());
+        }
+        anyhow::ensure!(
+            matches!(args.len(), 3 | 6),
+            "panorama RUN | PROVIDER MODEL_DIR NEW_RUN | PROVIDER RECORDING NEW_RUN FIRST KEYS STEPS"
+        );
+        let window = if args.len() == 6 {
+            let n = |i: usize| args[i].to_string_lossy().parse::<u32>();
+            Some(Window {
+                first: n(3)?,
+                keys: n(4)?,
+                steps: n(5)?,
+            })
+        } else {
+            None
+        };
+        let bundle = panorama::run(
+            [args[0].clone(), args[1].clone(), args[2].clone()],
+            window,
+            3600,
+            &std::sync::atomic::AtomicBool::new(false),
+            |s| eprintln!("{s}"),
+        )?;
+        println!("{}", bundle.display());
+        return Ok(());
+    }
     if path == std::path::Path::new("erp-rotation") {
         let mut values = args.collect::<Vec<_>>();
         anyhow::ensure!(
