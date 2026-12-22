@@ -5,11 +5,12 @@ pub struct IndexedCamera {
     pub id: u32,
     pub name: String,
     pub model: String,
-    pub center: [f32; 3],
-    pub axes: [[f32; 3]; 3],
+    pub center: [f64; 3],
+    pub axes: [[f64; 3]; 3],
 }
 #[derive(Default)]
 pub struct Scene {
+    pub held: Vec<HeldPoint>,
     pub eye_jpeg: Vec<[Vec<u8>; 2]>,
     pub eye_scale: Option<[[f32; 2]; 2]>,
     pub observations: std::collections::BTreeMap<(i64, u8), Vec<Residual>>,
@@ -22,7 +23,29 @@ pub struct Scene {
     pub poses: Vec<Pose>,
     pub frames: Vec<Frame>,
     pub gaussians: Option<Vec<u8>>,
-    pub landmarks: Vec<[f32; 3]>,
+    pub landmarks: Vec<[f64; 3]>,
+}
+
+pub struct HeldPoint {
+    pub frame: i64,
+    pub eye: u8,
+    pub track: u32,
+    pub observed: [f32; 2],
+    pub predicted: Option<[f32; 2]>,
+    pub xyz: Option<[f64; 3]>,
+    pub parallax_deg: Option<f64>,
+    pub error_deg: Option<f64>,
+    /// Angle of the final observed ray from its physical optical axis.
+    pub incidence_deg: Option<f64>,
+    pub first_row: f64,
+    pub support: u32,
+    pub row_delta_us: f64,
+}
+impl HeldPoint {
+    pub fn pixel_error(&self) -> Option<f32> {
+        self.predicted
+            .map(|p| (p[0] - self.observed[0]).hypot(p[1] - self.observed[1]))
+    }
 }
 pub struct Residual {
     pub landmark: usize,
@@ -37,8 +60,8 @@ impl Residual {
 }
 pub struct Pose {
     pub ns: i64,
-    pub position: [f32; 3],
-    pub xyzw: [f32; 4],
+    pub position: [f64; 3],
+    pub xyzw: [f64; 4],
 }
 pub struct Frame {
     pub index: i64,

@@ -18,8 +18,12 @@ fn parse(
     scene: &rimescope_core::Scene,
 ) -> Result<Records> {
     ensure!(
-        doc["source"] == source && doc["crop"] == json!(crop) && doc["version"] == 1,
-        "Source, version or crop mismatch"
+        doc["source"] == source
+            && doc["crop"] == json!(crop)
+            && doc["version"] == 2
+            && scene.erp.camera_digest.is_some()
+            && doc["output_camera_sha256"].as_str() == scene.erp.camera_digest.as_deref(),
+        "Unbound or mismatched annotations. Verify the source, camera and crop before re-annotating."
     );
     let mut out = Records::new();
     for (key, v) in doc["frames"].as_object().context("Missing frames")? {
@@ -71,6 +75,7 @@ impl Annotations {
         marks: &[super::Mark],
         source: &str,
         crop: [usize; 2],
+        digest: &str,
     ) -> Result<Value> {
         let mut frames = self.saved.clone();
         for &(f, _, _) in marks {
@@ -81,7 +86,9 @@ impl Annotations {
             frames.insert(f, self.classify(f, marks, crop, true)?);
         }
         ensure!(!frames.is_empty(), "No annotations");
-        Ok(json!({"version":1,"source":source,"crop":crop,"frames":frames}))
+        Ok(
+            json!({"version":2,"output_camera_sha256":digest,"source":source,"crop":crop,"frames":frames}),
+        )
     }
 }
 impl super::Wipe {
@@ -195,9 +202,15 @@ fn roundtrip_and_reject_wrong_window() -> Result<()> {
         ..Default::default()
     };
     a.saved.insert(2, a.classify(2, &[], [0, 0], false)?);
-    let doc = a.document(&[(1, 0, [100, 110]), (1, 0, [140, 110])], "a", [0, 0])?;
+    scene.erp.camera_digest = Some("cam".into());
+    let doc = a.document(
+        &[(1, 0, [100, 110]), (1, 0, [140, 110])],
+        "a",
+        [0, 0],
+        "cam",
+    )?;
     a.saved = parse(&doc, "a", [0, 0], &scene)?;
-    assert_eq!(a.document(&[], "a", [0, 0])?, doc);
+    assert_eq!(a.document(&[], "a", [0, 0], "cam")?, doc);
     assert_eq!(a.saved[&1]["pitch"], "down");
     assert_eq!(a.saved[&2]["visible"], false);
     assert!(parse(&doc, "b", [0, 0], &scene).is_err());

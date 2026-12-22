@@ -5,6 +5,7 @@ use std::{
     sync::mpsc::{self, Receiver},
 };
 pub struct Graphs {
+    movie: Arc<rimescope_io::movie::Movie>,
     pending: Option<Receiver<anyhow::Result<Sensors>>>,
     data: Option<Sensors>,
     error: String,
@@ -12,11 +13,19 @@ pub struct Graphs {
 }
 impl Graphs {
     pub fn open(movie: Arc<rimescope_io::movie::Movie>) -> Self {
+        Self::read(movie, None)
+    }
+    fn read(source: Arc<rimescope_io::movie::Movie>, profile: Option<std::path::PathBuf>) -> Self {
+        let movie = source.clone();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(rimescope_io::sensors::load_movie(&movie));
+            let _ = tx.send(rimescope_io::sensors::movie_profile(
+                &movie,
+                profile.as_deref(),
+            ));
         });
         Self {
+            movie: source,
             pending: Some(rx),
             data: None,
             error: String::new(),
@@ -39,11 +48,45 @@ impl Graphs {
             }
             self.pending = None;
         }
+        if ui
+            .button("Import sensor profile for this extension")
+            .clicked()
+            && let Some(file) = rfd::FileDialog::new()
+                .add_filter("Sensor profile", &["json"])
+                .pick_file()
+        {
+            match rimescope_io::sensors::install_profile(&self.movie.path, &file) {
+                Ok(saved) => {
+                    *self = Self::read(self.movie.clone(), Some(saved));
+                    ui.ctx().request_repaint();
+                    return;
+                }
+                Err(err) => self.error = format!("{err:#}"),
+            }
+        }
+        if !self.error.is_empty() {
+            ui.colored_label(Color32::LIGHT_RED, &self.error);
+        }
         let Some(s) = &self.data else {
-            ui.label(&self.error);
             return;
         };
 
+        ui.collapsing("Channel timing (before sorting)", |ui| {
+            if let Some(channels) = s.timing["channels"].as_array() {
+                for row in channels {
+                    ui.monospace(format!(
+                        "{}  n={}  gaps={}  duplicate={}  reverse={}  max={} ms",
+                        row["channel"],
+                        row["samples"],
+                        row["gap_count"],
+                        row["duplicates"],
+                        row["backwards"],
+                        row["positive_dt_ms"]["max"]
+                    ))
+                    .on_hover_text(row.to_string());
+                }
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             ui.label(&s.camera).on_hover_text(s.summary());
             ui.selectable_value(&mut self.degrees, true, "Degrees (roll/pitch/yaw)");

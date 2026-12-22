@@ -64,7 +64,12 @@ fn dist(mut v: Vec<f64>) -> Value {
 }
 pub fn score(pair: &[Scene; 2], ann: &Value, source: &str, crop: [usize; 2]) -> Result<Value> {
     ensure!(
-        ann["source"] == source && ann["crop"] == json!(crop) && ann["version"] == 1,
+        ann["source"] == source
+            && ann["crop"] == json!(crop)
+            && ann["version"] == 2
+            && pair[0].erp.camera_digest.is_some()
+            && pair[0].erp.camera_digest == pair[1].erp.camera_digest
+            && ann["output_camera_sha256"].as_str() == pair[0].erp.camera_digest.as_deref(),
         "annotation identity"
     );
     let frames = ann["frames"].as_object().context("missing annotations")?;
@@ -181,8 +186,15 @@ fn visibility_counts_preserve_unknown_rejections() -> Result<()> {
             metrics: vec![],
         });
     }
-    let doc = json!({"source":"s","crop":[0,0],"version":1,"frames":{"1":{"visible":false},"2":{"visible":false,"reason":"occluded"},"3":{"visible":true,"line":[120,100,0]}}});
-    let r = score(&[scene, Scene::default()], &doc, "s", [0, 0])?;
+    scene.erp.camera_digest = Some("cam".into());
+    let mut other = Scene::default();
+    other.erp.camera_digest = Some("cam".into());
+    let doc = json!({"source":"s","crop":[0,0],"version":2,"output_camera_sha256":"cam","frames":{"1":{"visible":false},"2":{"visible":false,"reason":"occluded"},"3":{"visible":true,"line":[120,100,0]}}});
+    let pair = [scene, other];
+    let mut wrong = doc.clone();
+    wrong["output_camera_sha256"] = json!("wrong");
+    assert!(score(&pair, &wrong, "s", [0, 0]).is_err());
+    let r = score(&pair, &doc, "s", [0, 0])?;
     for field in [
         "excluded",
         "occluded",

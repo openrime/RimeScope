@@ -14,7 +14,7 @@ fn norm(a: V) -> f32 {
 #[derive(Clone, Copy)]
 struct Key {
     us: i64,
-    mid: V,
+    rear: Option<V>,
     front: V,
 }
 fn sample(keys: &[Key], us: i64) -> Option<Key> {
@@ -24,14 +24,14 @@ fn sample(keys: &[Key], us: i64) -> Option<Key> {
             let a = keys.get(i.checked_sub(1)?)?;
             let b = keys.get(i)?;
             let span = b.us.checked_sub(a.us)?;
-            if !(1..=200_000).contains(&span) {
+            if !(1..=500_000).contains(&span) {
                 return None;
             }
             let t = (us - a.us) as f32 / span as f32;
             let mix = |a, b| add(a, add(b, a, -1.), t);
             Some(Key {
                 us,
-                mid: mix(a.mid, b.mid),
+                rear: a.rear.zip(b.rear).map(|(x, y)| mix(x, y)),
                 front: mix(a.front, b.front),
             })
         }
@@ -55,9 +55,10 @@ impl Playback {
         s: &Scene,
         fixes: &[rimescope_core::gps::Fix],
     ) -> Result<Self> {
+        let origin = crate::Origin::new(s);
         let mut keys = vec![];
         for f in &s.frames {
-            if let Some(mid) = s.erp.centers.get(&f.index) {
+            if s.erp.centers.contains_key(&f.index) {
                 let us = f.timing.context("missing camera clock")?[0];
                 let p = s
                     .poses
@@ -66,8 +67,8 @@ impl Playback {
                     .context("missing camera pose")?;
                 keys.push(Key {
                     us,
-                    mid: mid.map(|x| x as f32),
-                    front: p.position,
+                    rear: s.erp.rear.get(&f.index).map(|&v| origin.point(v)),
+                    front: origin.point(p.position),
                 });
             }
         }
@@ -88,13 +89,13 @@ impl Playback {
             .iter()
             .filter_map(|&fix| {
                 let us = s.frames.iter().find(|f| f.index == fix.0)?.timing?[0];
-                Some((us, fix, sample(&keys, us)?.mid.map(f64::from)))
+                Some((us, fix, sample(&keys, us)?.front.map(f64::from)))
             })
             .collect::<Vec<_>>();
         let mut gps = vec![];
         if let Some(fit) = rimescope_core::gps::register(&rows, s.erp.axes) {
             println!(
-                "GPS estimated arrivals={} yaw={:.2} deg GPS={:.2} m SLAM={:.2} units RMS={:.2} (no scale fit)",
+                "GPS estimated from physical front, arrivals={} yaw={:.2} deg GPS={:.2} m SLAM={:.2} units RMS={:.2} (no scale fit)",
                 fit.points.len(),
                 fit.yaw,
                 fit.gps_m,
@@ -150,7 +151,7 @@ impl Playback {
         }
         rec.log_static(
             "slam/map",
-            &rr::Points3D::new(s.landmarks.iter().copied())
+            &rr::Points3D::new(s.landmarks.iter().map(|&p| origin.point(p)))
                 .with_radii([rr::Radius::new_ui_points(1.)])
                 .with_colors([rr::Color::from_rgb(127, 155, 173)]),
         )?;
@@ -183,7 +184,12 @@ impl Playback {
             gps,
         })
     }
-    pub(super) fn frame(&mut self, rec: &rr::RecordingStream, us: i64) -> Result<()> {
+    pub(super) fn frame(
+        &mut self,
+        rec: &rr::RecordingStream,
+        us: i64,
+        output: Option<V>,
+    ) -> Result<()> {
         if !self.gps.is_empty() {
             if let Some((_, pt)) = self
                 .gps
@@ -201,34 +207,45 @@ impl Playback {
                 rec.log("slam/gps/last", &rr::Clear::flat())?;
             }
         }
+        if let Some(center) = output {
+            rec.log("model/camera", &camera(center, self.axes))?;
+        } else {
+            rec.log("model/camera", &rr::Clear::flat())?;
+        }
         let Some(p) = sample(&self.keys, us) else {
-            for path in ["slam/eyes", "slam/heading", "model/camera", "slam/follow"] {
+            for path in ["slam/eyes", "slam/heading", "slam/follow"] {
                 rec.log(path, &rr::Clear::flat())?;
             }
             self.past.clear();
             rec.log("slam/traveled", &rr::Clear::flat())?;
             return Ok(());
         };
-        rec.log("model/camera", &camera(p.mid, self.axes))?;
         rec.log(
             "slam/follow",
-            &camera(add(p.mid, self.oblique[2], -5.), self.oblique),
+            &camera(add(p.front, self.oblique[2], -5.), self.oblique),
         )?;
-        let z = add(p.front, p.mid, -1.);
-        let rear = add(p.mid, z, -1.);
         let orange = rr::Color::from_rgb(249, 105, 24);
+        let mut points = vec![p.front];
+        let mut colors = vec![orange];
+        if let Some(rear) = p.rear {
+            points.push(rear);
+            colors.push(rr::Color::from_rgb(47, 134, 245));
+            let z = add(p.front, rear, -1.);
+            rec.log(
+                "slam/heading",
+                &rr::Arrows3D::from_vectors([z.map(|x| x * 1.2 / norm(z).max(0.01))])
+                    .with_origins([p.front])
+                    .with_radii([rr::Radius::new_ui_points(2.5)])
+                    .with_colors([orange]),
+            )?;
+        } else {
+            rec.log("slam/heading", &rr::Clear::flat())?;
+        }
         rec.log(
             "slam/eyes",
-            &rr::Points3D::new([rear, p.front])
+            &rr::Points3D::new(points)
                 .with_radii([rr::Radius::new_ui_points(5.)])
-                .with_colors([rr::Color::from_rgb(47, 134, 245), orange]),
-        )?;
-        rec.log(
-            "slam/heading",
-            &rr::Arrows3D::from_vectors([z.map(|x| x * 1.2 / norm(z).max(0.01))])
-                .with_origins([p.mid])
-                .with_radii([rr::Radius::new_ui_points(2.5)])
-                .with_colors([orange]),
+                .with_colors(colors),
         )?;
         self.past.push(p.front);
         if self.past.len() > 1 {
@@ -247,13 +264,18 @@ impl Playback {
 fn display_only_interpolates_short_bracketed_gaps() {
     let key = |us, x| Key {
         us,
-        mid: [x, 0., 0.],
+        rear: None,
         front: [x, 0., 0.13],
     };
     let k = [key(0, 0.), key(133333, 2.), key(400000, 4.)];
-    assert_eq!(sample(&k, 133333).unwrap().mid, k[1].mid);
+    assert_eq!(sample(&k, 133333).unwrap().rear, None);
     assert!((sample(&k, 33333).unwrap().front[0] - 0.5).abs() < 1e-4);
-    for us in [-1, 300000, 400001] {
+    assert!(sample(&k, 300000).is_some());
+    for dt in [266667, 400000, 500000, 500001] {
+        let sparse = [key(0, 0.), key(dt, 2.)];
+        assert_eq!(sample(&sparse, dt / 2).is_some(), dt <= 500000);
+    }
+    for us in [-1, 400001] {
         assert!(sample(&k, us).is_none());
     }
 }

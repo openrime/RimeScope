@@ -36,14 +36,14 @@ pub fn trajectory(file: &Path) -> Result<Vec<Pose>> {
                 .and_then(|s| s.checked_add(if time.starts_with('-') { -1 } else { 1 } * nanos))
                 .context("invalid timestamp")?,
         )?;
-        let v = cols.map(str::parse::<f32>).collect::<Result<Vec<_>, _>>()?;
+        let v = cols.map(str::parse::<f64>).collect::<Result<Vec<_>, _>>()?;
         ensure!(
             v.len() == 7
                 && v.iter().all(|x| x.is_finite())
                 && poses.last().is_none_or(|p: &Pose| p.ns < ns),
             "invalid TUM pose or order"
         );
-        let norm = v[3..].iter().map(|x| x * x).sum::<f32>().sqrt();
+        let norm = v[3..].iter().map(|x| x * x).sum::<f64>().sqrt();
         ensure!(norm.is_finite() && norm > 1e-6, "invalid rotation");
         poses.push(Pose {
             ns,
@@ -63,7 +63,7 @@ fn rows(path: &Path, header: &str) -> Result<Vec<csv::StringRecord>> {
     );
     Ok(file.records().collect::<Result<_, _>>()?)
 }
-fn points(file: &Path) -> Result<Vec<[f32; 3]>> {
+fn points(file: &Path) -> Result<Vec<[f64; 3]>> {
     let mut lines = BufReader::new(File::open(file)?).lines();
     let mut next = || -> Result<String> { Ok(lines.next().context("truncated points")??) };
     ensure!(
@@ -82,7 +82,7 @@ fn points(file: &Path) -> Result<Vec<[f32; 3]>> {
     for _ in 0..n {
         let xyz = next()?
             .split_whitespace()
-            .map(str::parse::<f32>)
+            .map(str::parse::<f64>)
             .collect::<Result<Vec<_>, _>>()?;
         ensure!(xyz.len() == 3 && xyz.iter().all(|x| x.is_finite()));
         out.push([xyz[0], xyz[1], xyz[2]]);
@@ -233,6 +233,17 @@ pub fn load(path: &Path) -> Result<Scene> {
     }
     scene.frames = frames.into_values().collect();
     read_panorama(path, &mut scene)?;
+    if !scene.erp.centers.is_empty() {
+        let data: serde_json::Value =
+            serde_json::from_reader(File::open(path.join("geometry/erp.json"))?)?;
+        if data.get("frame_centers").is_some()
+            || meta["result"].get("output_camera").is_some()
+            || meta["result"].get("frame_centers").is_some()
+        {
+            let centers = compare::camera_table(path, &scene)?;
+            scene.erp.frame_centers = scene.frames.iter().map(|f| f.index).zip(centers).collect();
+        }
+    }
     Ok(scene)
 }
 
@@ -321,6 +332,38 @@ fn read_panorama(path: &Path, scene: &mut Scene) -> Result<()> {
             scene.poses.binary_search_by_key(&ns, |p| p.ns).is_ok(),
             "missing pose"
         );
+        if let Some(rig) = j.get("rig") {
+            ensure!(
+                rig["version"] == 1 && rig["space"] == "world" && rig["unit"] == "model",
+                "unsupported optical-center convention"
+            );
+            let baseline = rig["baseline"].as_f64().context("missing baseline")?;
+            let source = rig["baseline_source"]
+                .as_str()
+                .filter(|x| !x.is_empty())
+                .context("missing baseline provenance")?;
+            let front: [f64; 3] = serde_json::from_value(k["physical"]["front"].clone())?;
+            let rear: [f64; 3] = serde_json::from_value(k["physical"]["rear"].clone())?;
+            let pose = scene
+                .poses
+                .binary_search_by_key(&ns, |p| p.ns)
+                .map_err(|_| anyhow::anyhow!("missing front pose"))?;
+            let distance = |a: [f64; 3], b: [f64; 3]| {
+                a.iter()
+                    .zip(b)
+                    .map(|(x, y)| (x - y).powi(2))
+                    .sum::<f64>()
+                    .sqrt()
+            };
+            ensure!(
+                distance(front, scene.poses[pose].position) < 1e-7
+                    && baseline > 0.
+                    && (distance(front, rear) - baseline).abs() < 1e-7,
+                "invalid physical camera centers at frame {i}"
+            );
+            scene.erp.baseline_source = Some(source.to_owned());
+            scene.erp.rear.insert(i, rear);
+        }
         let center: [f64; 3] = serde_json::from_value(k["center"].clone())?;
         ensure!(
             scene.erp.centers.insert(i, center).is_none(),
@@ -332,9 +375,11 @@ fn read_panorama(path: &Path, scene: &mut Scene) -> Result<()> {
 }
 pub mod compare;
 pub mod edges;
+pub mod erp;
 pub mod evaluation;
 pub mod ledger;
 pub mod metrics;
 pub mod replay;
 pub mod runner;
+pub mod runs;
 pub mod sensors;

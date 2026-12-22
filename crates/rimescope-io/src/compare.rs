@@ -65,7 +65,20 @@ pub fn visual_pair(
 ) -> Result<([Scene; 2], [String; 2])> {
     read_pair(paths, root, crop, true, true)
 }
-fn camera_table(path: &Path, scene: &Scene) -> Result<Vec<[f64; 3]>> {
+fn camera_digest(s: &Scene, w: usize, h: usize) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"erp-global-camera-v1");
+    hash.update((w as u64).to_le_bytes());
+    hash.update((h as u64).to_le_bytes());
+    hash.update(serde_json::to_vec(&(&s.clock, s.erp.axes))?);
+    for f in &s.frames {
+        let center = s.erp.output(f.index).context("missing output sample")?;
+        hash.update(serde_json::to_vec(&(f.index, f.timing, center))?);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+pub(crate) fn camera_table(path: &Path, scene: &Scene) -> Result<Vec<[f64; 3]>> {
     let meta: serde_json::Value =
         serde_json::from_slice(&std::fs::read(path.join("manifest.json"))?)?;
     let erp: serde_json::Value =
@@ -144,6 +157,9 @@ fn read_pair(
             "ERP dimensions differ or invalid"
         );
         size = Some([w, h]);
+        if !visual_only {
+            scene.erp.camera_digest = Some(camera_digest(scene, w, h)?);
+        }
         if let Some([x, y]) = crop {
             ensure!(
                 x.saturating_add(480) <= w
@@ -253,5 +269,23 @@ fn reject_inconsistent_camera_evidence() -> Result<()> {
     std::fs::remove_file(file)?;
     std::fs::remove_dir(d.join("geometry"))?;
     std::fs::remove_dir(d)?;
+    Ok(())
+}
+
+#[test]
+fn annotations_follow_non_key_views() -> Result<()> {
+    let mut s = Scene::default();
+    s.frames.push(rimescope_core::Frame {
+        index: 1,
+        timing: Some([0; 5]),
+        pair: None,
+        views: vec![],
+        metrics: vec![],
+    });
+    s.erp.frame_centers.insert(1, [0.; 3]);
+    let key = camera_digest(&s, 100, 50)?;
+    assert_ne!(key, camera_digest(&s, 200, 100)?);
+    s.erp.frame_centers.insert(1, [0., 0., 0.001]);
+    assert_ne!(key, camera_digest(&s, 100, 50)?);
     Ok(())
 }
