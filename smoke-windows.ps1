@@ -1,6 +1,8 @@
 # Offline desktop smoke. Run in an interactive Windows session after cargo build --locked.
-param([string]$Bin = "$PSScriptRoot/target/debug")
+param([string]$Bin = $(if(Test-Path -LiteralPath "$PSScriptRoot/VERSION"){$PSScriptRoot}else{"$PSScriptRoot/target/debug"}))
 $ErrorActionPreference = 'Stop'
+if (Test-Path -LiteralPath "$Bin/SHA256SUMS.txt"){ & "$PSScriptRoot/verify-windows.ps1" -Bin $Bin }
+$Bin=(Get-Item -LiteralPath $Bin).FullName
 $root = Join-Path ([IO.Path]::GetTempPath()) ("scope-" + [guid]::NewGuid().ToString('N'))
 $binDir = Join-Path $root bin
 New-Item -ItemType Directory -Path $binDir | Out-Null
@@ -52,6 +54,28 @@ try {
     Start-ScopeSmoke 'synthetic.rrd' $false
     Start-ScopeSmoke 'video sample.mp4 --audit-playback' $true
     Start-ScopeSmoke 'model' $false
+    if (Test-Path -LiteralPath "$Bin/staged-control.exe"){
+        & "$Bin/staged-control.exe" exercise "$root/control"
+        if ($LASTEXITCODE) {throw "Control exercise failed"}
+        Rename-Item -LiteralPath "$root/control" -NewName 'moved control'
+        rimescope-cli.exe experiment "$root/moved control"
+        if ($LASTEXITCODE) {throw "Independent review failed"}
+        $provider="$Bin/staged-control.exe"
+        & $provider generate "$root/inputs"
+        if ($LASTEXITCODE) {throw 'Cannot generate control'}
+        $pair=@($provider,"$root/inputs/input.gray","$root/pair",0,2,1,'fixed','fine')
+        Rename-Item -LiteralPath "$root/inputs/labels.gray" -NewName 'withheld.gray'
+        rimescope-cli.exe pair @pair 2> interrupted.log
+        if (!$LASTEXITCODE -or !(Test-Path "$root/pair/audit-a-001/failure.json")){throw 'Missing labels did not interrupt the audit'}
+        Rename-Item -LiteralPath "$root/inputs/withheld.gray" -NewName 'labels.gray'
+        $trained=Get-FileHash "$root/pair/train-a-001/training/trained.bin"
+        rimescope-cli.exe resume-pair @pair
+        if ($LASTEXITCODE -or !(Test-Path "$root/pair/experiment.json") -or (Test-Path "$root/pair/train-a-002") -or (Get-FileHash $trained.Path).Hash -ne $trained.Hash){throw 'Failed to reuse training'}
+        Rename-Item -LiteralPath "$root/pair/audit-b-001/eye-held/1-0.png" -NewName 'missing.png'
+        rimescope-cli.exe experiment "$root/pair" 2> missing-panel.log
+        if (!$LASTEXITCODE -or !(Select-String -Quiet -Path missing-panel.log -Pattern '1-0.png')){throw 'Missing panel was accepted'}
+        Rename-Item -LiteralPath "$root/pair/audit-b-001/eye-held/missing.png" -NewName '1-0.png'
+    }
     "Standalone smoke passed in $root"
 } finally {
     Pop-Location

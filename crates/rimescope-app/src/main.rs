@@ -7,6 +7,16 @@ mod shelf;
 mod wipe;
 use anyhow::{Context, Result};
 fn main() -> Result<()> {
+    if matches!(
+        std::env::args_os()
+            .nth(1)
+            .as_deref()
+            .and_then(|s| s.to_str()),
+        Some("--version" | "-V")
+    ) {
+        println!("rimescope {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let mut args = std::env::args_os().skip(1).peekable();
     if args.peek().is_none() {
         return lab::show(args);
@@ -157,8 +167,15 @@ fn main() -> Result<()> {
         } else {
             None
         };
+        let peer = if args.next_if(|a| a == "--peer").is_some() {
+            Some(std::path::PathBuf::from(
+                args.next().context("expected comparison directory")?,
+            ))
+        } else {
+            None
+        };
         anyhow::ensure!(args.next().is_none(), "unexpected sensor audit argument");
-        return audit::show(&path, links, surface);
+        return audit::show(&path, links, surface, peer);
     }
     if path.join("depth.json").is_file() && path.join("run.json").is_file() {
         return depth::show(&path);

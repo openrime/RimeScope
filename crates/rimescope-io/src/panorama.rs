@@ -58,6 +58,14 @@ fn verify_record(run: &Value, meta: &Value, expected: Option<Window>) -> Result<
 }
 
 pub fn inspect(root: &Path) -> Result<Value> {
+    ensure!(
+        !root.join("failure.json").exists()
+            && root
+                .join("run.json")
+                .canonicalize()?
+                .starts_with(root.canonicalize()?),
+        "invalid or failed run"
+    );
     let report: Value = serde_json::from_reader(fs::File::open(root.join("run.json"))?)?;
     let expected = if report["stage"] == "reconstruct" {
         let n = |k: &str| -> Result<u32> {

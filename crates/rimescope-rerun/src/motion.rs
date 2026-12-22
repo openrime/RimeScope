@@ -244,6 +244,17 @@ impl Playback {
         rec.log(
             "slam/eyes",
             &rr::Points3D::new(points)
+                .with_labels(["Front", "Rear"].into_iter().take(colors.len()).map(|eye| {
+                    format!(
+                        "{eye} · {}",
+                        if self.keys.binary_search_by_key(&us, |k| k.us).is_ok() {
+                            "key"
+                        } else {
+                            "interpolated"
+                        }
+                    )
+                }))
+                .with_show_labels(true)
                 .with_radii([rr::Radius::new_ui_points(5.)])
                 .with_colors(colors),
         )?;

@@ -1,10 +1,154 @@
 use anyhow::{Context, Result};
 fn main() -> Result<()> {
+    if matches!(
+        std::env::args_os()
+            .nth(1)
+            .as_deref()
+            .and_then(|s| s.to_str()),
+        Some("--version" | "-V")
+    ) {
+        println!("rimescope-cli {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let mut args = std::env::args_os().skip(1);
     let path = std::path::PathBuf::from(
         args.next()
             .context("usage: rimescope-cli INPUT [MEDIA_ROOT]")?,
     );
+    if path == std::path::Path::new("footprint") || path == std::path::Path::new("pixel") {
+        let dir = std::path::PathBuf::from(args.next().context("audit directory")?);
+        let mut number = || {
+            Ok::<_, anyhow::Error>(
+                args.next()
+                    .context("frame eye x y")?
+                    .to_string_lossy()
+                    .parse::<u32>()?,
+            )
+        };
+        let frame = number()? as u64;
+        let eye = number()? as usize;
+        let x = number()?;
+        let y = number()?;
+        let doc: serde_json::Value =
+            serde_json::from_reader(std::fs::File::open(dir.join("scores.json"))?)?;
+        let frames = doc["views"]
+            .as_array()
+            .context("views")?
+            .iter()
+            .filter_map(|v| v["frame"].as_u64())
+            .collect::<Vec<_>>();
+        if path == std::path::Path::new("pixel") {
+            anyhow::ensure!(frames.contains(&frame), "frame missing");
+            let layer =
+                rimescope_io::support::Support::load(&dir, &doc)?.context("no support map")?;
+            println!(
+                "frame {frame}, eye {eye}, ({x},{y}) · {}",
+                layer.hint(eye, x, y)?
+            );
+            if let Some(s) = rimescope_io::footprint::Layer::load(&dir, &doc, &frames)? {
+                println!("{}", s.hint(frame, eye, x, y));
+            }
+            return Ok(());
+        }
+        let layer = rimescope_io::footprint::Layer::load(&dir, &doc, &frames)?
+            .context("no attached layer")?;
+        anyhow::ensure!(
+            frame == layer.frame
+                && eye < 2
+                && u64::from(x.max(y)) < doc["width"].as_u64().context("width")?,
+            "outside projected view"
+        );
+        println!("{}", layer.hint(frame, eye, x, y));
+        return Ok(());
+    }
+    if path == std::path::Path::new("pair") || path == std::path::Path::new("resume-pair") {
+        use rimescope_io::runner::{panorama::Window, stages::paired::Pair};
+        let args = args.collect::<Vec<_>>();
+        let [exe, input, root, first, keys, steps, left, right] = args.as_slice() else {
+            anyhow::bail!("pair PROVIDER RECORDING NEW_FOLDER FIRST KEYS STEPS PRESET_A PRESET_B")
+        };
+        let run = Pair {
+            provider: exe.into(),
+            recording: input.into(),
+            root: root.into(),
+            window: Window {
+                first: first.to_string_lossy().parse()?,
+                keys: keys.to_string_lossy().parse()?,
+                steps: steps.to_string_lossy().parse()?,
+            },
+            presets: [left, right].map(|s| s.to_string_lossy().into_owned()),
+            timeout: 3600,
+        };
+        let review = run.execute(
+            path == std::path::Path::new("resume-pair"),
+            &std::sync::atomic::AtomicBool::new(false),
+            |s| eprintln!("{s}"),
+        )?;
+        println!("{}", review.report);
+        return Ok(());
+    }
+    if path == std::path::Path::new("experiment") {
+        use rimescope_io::runner::stages;
+        let root = std::path::PathBuf::from(args.next().context("experiment root")?);
+        let paths = args
+            .map(|a| {
+                a.into_string()
+                    .map_err(|_| anyhow::anyhow!("non-Unicode path"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let result = if paths.is_empty() {
+            stages::reopen(&root)?
+        } else {
+            stages::save(&root, &paths)?
+        };
+        println!("{}", result.report);
+        return Ok(());
+    }
+    if path == std::path::Path::new("stage-compare") {
+        let a = args.next().context("audit A")?;
+        let b = args.next().context("audit B")?;
+        println!(
+            "{}",
+            rimescope_io::runner::stages::compare_to(
+                std::path::Path::new(&a),
+                std::path::Path::new(&b),
+                args.next().as_deref().map(std::path::Path::new)
+            )?
+        );
+        return Ok(());
+    }
+    if path == std::path::Path::new("stage") {
+        use rimescope_io::runner::{
+            panorama::Window,
+            stages::{self, Request},
+        };
+        let args = args.map(std::path::PathBuf::from).collect::<Vec<_>>();
+        let [kind, exe, input, out, rest @ ..] = args.as_slice() else {
+            anyhow::bail!("stage KIND PROVIDER INPUT OUTPUT OPTIONS")
+        };
+        let req = match (kind.to_str(), rest) {
+            (Some("capture"), [f, k, b]) => Request::Capture(Window {
+                first: f.to_string_lossy().parse()?,
+                keys: k.to_string_lossy().parse()?,
+                steps: b.to_string_lossy().parse()?,
+            }),
+            (Some("train"), [v]) => Request::Train(v.to_string_lossy().into_owned()),
+            (Some("audit"), [t, l]) => Request::Audit {
+                trained: t.clone(),
+                labels: l.clone(),
+            },
+            _ => anyhow::bail!("capture FIRST KEYS STEPS | train PRESET | audit TRAIN_RUN LABELS"),
+        };
+        let dir = stages::run(
+            [exe.clone(), input.clone(), out.clone()],
+            req,
+            3600,
+            &std::sync::atomic::AtomicBool::new(false),
+            |s| eprintln!("{s}"),
+        )?;
+        println!("{}", dir.display());
+        return Ok(());
+    }
     if path == std::path::Path::new("panorama") {
         use rimescope_io::runner::panorama::{self, Window};
         let args = args.map(std::path::PathBuf::from).collect::<Vec<_>>();

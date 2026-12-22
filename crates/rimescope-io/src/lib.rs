@@ -1,5 +1,6 @@
 mod cloud;
 mod colmap;
+pub mod footprint;
 pub mod media;
 mod slam;
 pub mod timing;
@@ -398,3 +399,5 @@ pub mod runner;
 pub mod runs;
 pub mod sensors;
 pub mod surface;
+
+pub mod support;
