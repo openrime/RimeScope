@@ -193,8 +193,14 @@ fn read_profile(path: &Path) -> Result<serde_json::Value> {
     Ok(v)
 }
 pub fn install_profile(media: &Path, file: &Path) -> Result<std::path::PathBuf> {
+    install_into(
+        media,
+        file,
+        &user_profiles().context("User profile directory unavailable")?,
+    )
+}
+fn install_into(media: &Path, file: &Path, dir: &Path) -> Result<std::path::PathBuf> {
     let value = read_profile(file)?;
-    let dir = user_profiles().context("User profile directory unavailable")?;
     let target = dir.join(extension(media)?);
     std::fs::create_dir_all(dir)?;
     if target.try_exists()? {
@@ -583,4 +589,33 @@ fn acquisition_order_survives_display_sort() {
     assert_eq!(m["clock_counts"]["packet_pts"], 7);
     assert_eq!(m["positive_dt_ms"]["max"], 18.);
     assert_eq!(s.data[2].points[1][0], 0.);
+}
+
+#[test]
+fn profile_import_is_idempotent_and_preserves_conflicts() -> Result<()> {
+    let tmp = std::env::temp_dir().join(format!(
+        "profile-import-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    std::fs::create_dir(&tmp)?;
+    let media = Path::new("test.SAMPLE");
+    let candidate = tmp.join("candidate.json");
+    let profiles = tmp.join("profiles");
+    assert!(profile(media, Some(&candidate)).is_err());
+    std::fs::write(&candidate, r#"{"gyro":"RATE","version":1}"#)?;
+    let out = install_into(media, &candidate, &profiles)?;
+    assert_eq!(out, profiles.join("sample.json"));
+    let bytes = std::fs::read(&out)?;
+    assert_eq!(install_into(media, &candidate, &profiles)?, out);
+    std::fs::write(&candidate, r#"{"gyro":"TURN","version":1}"#)?;
+    assert!(install_into(media, &candidate, &profiles).is_err());
+    assert_eq!(std::fs::read(&out)?, bytes);
+    std::fs::remove_file(&candidate)?;
+    std::fs::remove_file(&out)?;
+    std::fs::remove_dir(&profiles)?;
+    std::fs::remove_dir(&tmp)?;
+    Ok(())
 }

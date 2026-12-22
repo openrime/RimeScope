@@ -191,3 +191,7 @@ Run `rimescope-cli erp-quality WIDTH REFERENCE.gray CANDIDATE.gray [MASK.gray]` 
 ### Rotation consistency
 
 Run `rimescope-cli erp-rotation WIDTH INPUT.gray AXIS DEGREES [PREDICTED.gray]` on a 2:1 gray8 ERP pair. Use yaw, pitch or roll (right-handed rotations about down, right or forward respectively). Output rays sample the original image after rotation. The optional prediction must share the same center, units and rotated rays. The report separates bilinear round-trip resampling from forward and back-rotated prediction errors. A full turn and identity should be lossless. This measures consistency. It cannot certify depth accuracy, handle translation, or compensate for rolling shutter.
+
+## Reconstruction experiments
+
+[Run a provider and reopen its results](panorama-run.md), [generate the public reference scene](panorama-reference.md), or [trace observations and temporal support](sensor-links.md). Use local recordings only on the test machine. CI uses generated inputs.

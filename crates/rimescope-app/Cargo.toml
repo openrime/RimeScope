@@ -30,3 +30,8 @@ ply-rs-bw = "=4.0.1"
 name = "panorama-reference"
 path = "src/reference.rs"
 required-features = ["gui"]
+
+[[example]]
+name = "staged-control"
+path = "src/control.rs"
+required-features = ["gui"]

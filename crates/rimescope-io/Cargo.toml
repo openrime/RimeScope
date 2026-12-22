@@ -14,3 +14,6 @@ telemetry-parser = {git="https://github.com/AdrianEddy/telemetry-parser",rev="0c
 ply-rs-bw = "=4.0.1"
 nalgebra = { version="0.34",default-features=false,features=["std"] }
 rmp-serde = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version="0.61.2", features=["Win32_System_JobObjects","Win32_System_Threading","Win32_Security"] }

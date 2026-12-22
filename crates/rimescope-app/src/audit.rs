@@ -12,6 +12,11 @@ mod links;
 #[path = "surface.rs"]
 mod surface;
 struct Audit {
+    support: Option<rimescope_io::support::Support>,
+    peer: Option<Peer>,
+    raw: Option<image::RgbImage>,
+    layer: Option<rimescope_io::footprint::Layer>,
+    picked: Option<(usize, String)>,
     probe: surface::Probe,
     links: links::Links,
     path: PathBuf,
@@ -49,20 +54,88 @@ fn parse(data: &Value) -> Result<(Vec<u64>, u32)> {
     }
     Ok((ids, width))
 }
+fn panel(root: &Path, data: &Value, row: usize, width: u32) -> Result<image::RgbImage> {
+    let view = &data["views"][row];
+    let path = root
+        .join(view["panel"].as_str().context("missing panel")?)
+        .canonicalize()?;
+    ensure!(
+        path.starts_with(root.canonicalize()?) && path.is_file(),
+        "panel outside audit"
+    );
+    if let Some(hash) = view.get("panel_sha256") {
+        ensure!(
+            *hash == rimescope_io::runner::digest(&path)?,
+            "changed sensor panel"
+        );
+    }
+    let reader = image::ImageReader::open(&path)?.with_guessed_format()?;
+    ensure!(
+        reader.into_dimensions()? == (4 * width, width),
+        "bad sensor panel size"
+    );
+    Ok(image::open(path)?.into_rgb8())
+}
+fn values(img: &image::RgbImage, x: u32, y: u32, n: u32) -> String {
+    let p = |k: u32| img.get_pixel(x + k * n, y).0;
+    let [z, a, missing] = p(3);
+    let state = if missing == 255 {
+        "no median"
+    } else if z > 0 {
+        "median encoded"
+    } else {
+        "unknown"
+    };
+    format!(
+        "RGB {:?} → {:?} · opacity {a}/255 · {state} (inverse range {z}/255)",
+        p(0),
+        p(1)
+    )
+}
+struct Peer {
+    root: PathBuf,
+    data: Value,
+    support: Option<rimescope_io::support::Support>,
+    layer: Option<rimescope_io::footprint::Layer>,
+}
+impl Peer {
+    fn open(root: PathBuf, first: &Value) -> Result<Self> {
+        let data: Value = serde_json::from_reader(fs::File::open(root.join("scores.json"))?)?;
+        let (frames, _) = parse(&data)?;
+        rimescope_io::runner::stages::measure(first, &data)?;
+        let layer = rimescope_io::footprint::Layer::load(&root, &data, &frames)?;
+        let support = rimescope_io::support::Support::load(&root, &data)?;
+        Ok(Self {
+            root,
+            data,
+            support,
+            layer,
+        })
+    }
+}
+fn info(
+    layer: Option<&rimescope_io::footprint::Layer>,
+    support: Option<&rimescope_io::support::Support>,
+    frame: u64,
+    eye: usize,
+    x: u32,
+    y: u32,
+) -> String {
+    let policy = support
+        .and_then(|v| v.hint(eye, x, y).ok())
+        .unwrap_or_else(|| "Support unavailable".into());
+    let axes = layer
+        .map(|l| l.hint(frame, eye, x, y))
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| " · no projection at this frame".into());
+    format!("{policy}{axes}")
+}
 impl Audit {
     fn load(&mut self, ctx: &egui::Context, row: usize) -> Result<()> {
         if self.current.as_ref().is_some_and(|(id, _)| *id == row) {
             return Ok(());
         }
-        let path = self
-            .path
-            .join(format!("{}-{}.png", self.frames[self.index], self.eye));
-        let reader = image::ImageReader::open(&path)?.with_guessed_format()?;
-        ensure!(
-            reader.into_dimensions()? == (4 * self.width, self.width),
-            "bad sensor panel size"
-        );
-        let rgb = image::open(path)?.into_rgb8();
+        let rgb = panel(&self.path, &self.data, row, self.width)?;
         let size = [4 * self.width as usize, self.width as usize];
         self.current = Some((
             row,
@@ -72,6 +145,7 @@ impl Audit {
                 egui::TextureOptions::LINEAR,
             ),
         ));
+        self.raw = Some(rgb);
         Ok(())
     }
 }
@@ -110,6 +184,43 @@ impl eframe::App for Audit {
         self.links
             .map_window(ui.ctx(), self.frames[self.index], self.eye);
         let row = 2 * self.index + self.eye;
+        if self.picked.as_ref().is_some_and(|(r, _)| *r != row) {
+            self.picked = None;
+        }
+        if let Some(layer) = &self.layer
+            && ui
+                .button(format!("Inspect projected axes at frame {}", layer.frame))
+                .clicked()
+            && let Some(j) = self.frames.iter().position(|&f| f == layer.frame)
+        {
+            self.index = j;
+            self.picked = None;
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Compare same pixel…").clicked()
+                && let Some(dir) = rfd::FileDialog::new().pick_folder()
+            {
+                self.peer = None;
+                self.picked = None;
+                match Peer::open(dir, &self.data) {
+                    Ok(peer) => self.peer = Some(peer),
+                    Err(e) => self.picked = Some((row, format!("Cannot compare: {e:#}"))),
+                }
+            }
+            if let Some(v) = &self.peer {
+                ui.label(format!("B · {}", v.root.display()));
+                if ui.button("Detach").clicked() {
+                    self.peer = None;
+                    self.picked = None;
+                }
+            } else if self.data["fixture"].is_string() {
+                ui.label("Synthetic control · no physical depth");
+            }
+        });
+        if let Some((_, hint)) = &self.picked {
+            ui.monospace(hint);
+        }
         let m = &self.data["views"][row]["metrics"];
         let metric = |k: &str| {
             m[k].as_f64()
@@ -170,6 +281,52 @@ impl eframe::App for Audit {
                             );
                             if let Some(p) = r.hover_pos() {
                                 let xy = (p - r.rect.min) * (self.width as f32 / size);
+                                if r.clicked()
+                                    && let Some(img) = &self.raw
+                                {
+                                    let (x, y) = (
+                                        (xy.x as u32).min(self.width - 1),
+                                        (xy.y as u32).min(self.width - 1),
+                                    );
+                                    let f = self.frames[self.index];
+                                    let mut hint = format!(
+                                        "({x},{y}) A {}\n{}",
+                                        values(img, x, y, self.width),
+                                        info(
+                                            self.layer.as_ref(),
+                                            self.support.as_ref(),
+                                            f,
+                                            self.eye,
+                                            x,
+                                            y
+                                        )
+                                    );
+                                    if let Some(p) = &self.peer {
+                                        match panel(&p.root, &p.data, row, self.width) {
+                                            Ok(other)
+                                                if other.get_pixel(x, y) == img.get_pixel(x, y) =>
+                                            {
+                                                hint += &format!(
+                                                    "\nB {}\n{}",
+                                                    values(&other, x, y, self.width),
+                                                    info(
+                                                        p.layer.as_ref(),
+                                                        p.support.as_ref(),
+                                                        f,
+                                                        self.eye,
+                                                        x,
+                                                        y
+                                                    )
+                                                )
+                                            }
+                                            Ok(_) => hint += "\nB reference pixel differs",
+                                            Err(e) => {
+                                                hint += &format!("\nB panel unavailable: {e:#}")
+                                            }
+                                        }
+                                    }
+                                    self.picked = Some((row, hint));
+                                }
                                 r.on_hover_text(format!(
                                     "x {}   y {}{}",
                                     xy.x as u32,
@@ -187,7 +344,12 @@ impl eframe::App for Audit {
         }
     }
 }
-pub fn show(path: &Path, explicit: Option<PathBuf>, surface: Option<PathBuf>) -> Result<()> {
+pub fn show(
+    path: &Path,
+    explicit: Option<PathBuf>,
+    surface: Option<PathBuf>,
+    peer: Option<PathBuf>,
+) -> Result<()> {
     let data: Value = serde_json::from_reader(fs::File::open(path.join("scores.json"))?)?;
     let (frames, width) = parse(&data)?;
     let links = match explicit.or_else(|| {
@@ -202,7 +364,13 @@ pub fn show(path: &Path, explicit: Option<PathBuf>, surface: Option<PathBuf>) ->
         .map(|p| rimescope_io::surface::Sequence::open(&p, &data, &frames, width))
         .transpose()?;
     let index = seq.as_ref().map_or(0, |s| s.first());
+    let layer = rimescope_io::footprint::Layer::load(path, &data, &frames)?;
     let view = Audit {
+        support: rimescope_io::support::Support::load(path, &data)?,
+        peer: peer.map(|p| Peer::open(p, &data)).transpose()?,
+        raw: None,
+        layer,
+        picked: None,
         probe: surface::Probe::new(seq),
         links,
         data,

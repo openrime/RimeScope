@@ -31,3 +31,12 @@ jobs:
           $features = cargo tree --locked -e features -i re_viewer
           if ($LASTEXITCODE -or ($features -match 're_viewer feature "analytics"')) { throw 'Check viewer features' }
           cargo build --locked -p rimescope-app --bin rimescope
+      - name: Check the desktop version without opening a window
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq rimescope-app
+          if ((& ./target/debug/rimescope.exe --version) -ne "rimescope $($version.version)") { throw "Unexpected desktop version" }
+      - run: cargo test --locked --workspace
+      - run: cargo test --locked -p rimescope-app --example panorama-reference
+      - run: cargo test --locked -p rimescope-app --example staged-control
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings

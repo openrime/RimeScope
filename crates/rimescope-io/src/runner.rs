@@ -15,6 +15,8 @@ use std::{
 pub mod depth;
 #[path = "panorama.rs"]
 pub mod panorama;
+#[path = "stages.rs"]
+pub mod stages;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Provider {
     Panorama,
@@ -44,7 +46,7 @@ pub struct Job {
     pub params: String,
     pub timeout: u64,
 }
-fn digest(path: &Path) -> Result<String> {
+pub fn digest(path: &Path) -> Result<String> {
     let mut h = Sha256::new();
     io::copy(&mut File::open(path)?, &mut h)?;
     Ok(format!("{:x}", h.finalize()))
@@ -57,6 +59,51 @@ fn validate_bin(p: &Path) -> Result<PathBuf> {
         "only native executables are supported"
     );
     Ok(fs::canonicalize(p)?)
+}
+// Keep the handle in the caller. Windows closes the whole process tree on
+// cancellation, timeout or abrupt host exit, including nested training tools.
+#[cfg(windows)]
+mod child_job {
+    use anyhow::{Context, Result};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::JobObjects::*;
+    pub fn new() -> Result<OwnedHandle> {
+        // SAFETY: null attributes and name create an unnamed non-inheritable job.
+        let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if raw.is_null() {
+            return Err(std::io::Error::last_os_error()).context("create runner job");
+        }
+        // SAFETY: the successful CreateJobObjectW call transferred a new handle to us.
+        let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: the structure and size correspond to the requested information class.
+        if unsafe {
+            SetInformationJobObject(
+                raw,
+                JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of_val(&info) as u32,
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error()).context("configure runner job");
+        }
+        Ok(handle)
+    }
+    pub fn attach(job: &OwnedHandle, child: &mut std::process::Child) -> Result<()> {
+        // SAFETY: both owners remain alive throughout the call.
+        if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
+            let error = std::io::Error::last_os_error();
+            if child.try_wait()?.is_some() {
+                return Ok(());
+            }
+            let _ = child.kill();
+            child.wait()?;
+            return Err(error).context("isolate provider subprocesses");
+        }
+        Ok(())
+    }
 }
 fn execute(
     cmd: &mut Command,
@@ -82,28 +129,21 @@ fn execute(
         cmd.process_group(0);
     }
     let started = Instant::now();
+    #[cfg(windows)]
+    let job = child_job::new()?;
     let mut child = cmd
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(out.try_clone()?)
         .stderr(out)
         .spawn()?;
+    #[cfg(windows)]
+    child_job::attach(&job, &mut child)?;
     let mut buf = [0; 8192];
     loop {
         if stop.load(Ordering::Acquire) || started.elapsed().as_secs() >= timeout {
             #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                let _ = Command::new(
-                    PathBuf::from(
-                        std::env::var_os("SystemRoot").unwrap_or_else(|| "C:/Windows".into()),
-                    )
-                    .join("System32/taskkill.exe"),
-                )
-                .args(["/PID", &child.id().to_string(), "/T", "/F"])
-                .creation_flags(0x08000000)
-                .output();
-            }
+            drop(job);
             #[cfg(unix)]
             let _ = Command::new("/bin/kill")
                 .args(["-KILL", "--", &format!("-{}", child.id())])
@@ -342,7 +382,7 @@ fn cancel_running_process() -> Result<()> {
     let stop = AtomicBool::new(false);
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.args(["--exact", "runner::sleeping_child", "--nocapture"])
-        .env("RIMESCOPE_TEST_CHILD", "1");
+        .env("RIMESCOPE_TEST_CHILD", "tree");
     let mut running = false;
     let outcome = execute(&mut cmd, &dir, 60, &stop, &mut |s| {
         if s.contains("child_ready") {
@@ -350,6 +390,11 @@ fn cancel_running_process() -> Result<()> {
             stop.store(true, Ordering::Release);
         }
     });
+    std::thread::sleep(Duration::from_millis(850));
+    ensure!(
+        !dir.join("late-write").exists(),
+        "descendant survived cancellation"
+    );
     fs::remove_file(dir.join("run.log"))?;
     fs::remove_dir(dir)?;
     ensure!(
@@ -359,11 +404,24 @@ fn cancel_running_process() -> Result<()> {
     Ok(())
 }
 #[test]
-fn sleeping_child() {
-    if std::env::var_os("RIMESCOPE_TEST_CHILD").is_some() {
-        eprintln!("child_ready");
-        std::thread::sleep(Duration::from_secs(10));
+fn sleeping_child() -> Result<()> {
+    match std::env::var("RIMESCOPE_TEST_CHILD").as_deref() {
+        Ok("tree") => {
+            let mut child = Command::new(std::env::current_exe()?)
+                .args(["--exact", "runner::sleeping_child", "--nocapture"])
+                .env("RIMESCOPE_TEST_CHILD", "leaf")
+                .spawn()?;
+            child.wait()?;
+        }
+        Ok("leaf") => {
+            eprintln!("child_ready");
+            std::thread::sleep(Duration::from_millis(650));
+            fs::write("late-write", "unexpected")?;
+        }
+        Ok("1") => std::thread::sleep(Duration::from_secs(10)),
+        _ => {}
     }
+    Ok(())
 }
 /// Single optical centre only. The user supplies the calibrated YAML and executable.
 /// Keep vocabulary and native SLAM dependencies out of the host process.
