@@ -1,3 +1,4 @@
+mod audit;
 mod depth;
 mod graphs;
 mod lab;
@@ -140,6 +141,24 @@ fn main() -> Result<()> {
             args.next().context("video FILE")?.as_ref(),
             args.map(|v| v.to_string_lossy().into_owned()).collect(),
         );
+    }
+    if path.join("scores.json").is_file() && !path.join("manifest.json").is_file() {
+        let links = if args.next_if(|a| a == "--links").is_some() {
+            Some(std::path::PathBuf::from(
+                args.next().context("expected observation links")?,
+            ))
+        } else {
+            None
+        };
+        let surface = if args.next_if(|a| a == "--surface").is_some() {
+            Some(std::path::PathBuf::from(
+                args.next().context("expected surface directory")?,
+            ))
+        } else {
+            None
+        };
+        anyhow::ensure!(args.next().is_none(), "unexpected sensor audit argument");
+        return audit::show(&path, links, surface);
     }
     if path.join("depth.json").is_file() && path.join("run.json").is_file() {
         return depth::show(&path);

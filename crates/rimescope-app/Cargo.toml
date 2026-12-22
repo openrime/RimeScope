@@ -7,7 +7,7 @@ rust-version.workspace = true
 [dependencies]
 serde_json.workspace=true
 rfd={version="=0.17.2",optional=true}
-image={version="=0.25.10",optional=true,default-features=false,features=["jpeg"]}
+image={version="=0.25.10",optional=true,default-features=false,features=["jpeg","png"]}
 eframe={version="=0.38.1",optional=true,default-features=false,features=["wgpu","default_fonts","x11","wayland"]}
 rimescope-core={path="../rimescope-core"}
 rimescope-io = {path="../rimescope-io"}
@@ -23,3 +23,10 @@ required-features = ["gui"]
 [[bin]]
 name = "rimescope-cli"
 path = "src/cli.rs"
+[dev-dependencies]
+nalgebra = { version="0.34",default-features=false,features=["std"] }
+ply-rs-bw = "=4.0.1"
+[[example]]
+name = "panorama-reference"
+path = "src/reference.rs"
+required-features = ["gui"]

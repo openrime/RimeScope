@@ -203,7 +203,12 @@ pub fn load(path: &Path) -> Result<Scene> {
         meta["candidates"] == count && expected.iter().all(|(i, n)| frames[i].views.len() == *n),
         "inconsistent candidates"
     );
-    if meta["gaussians"].as_u64().context("missing count")? > 0 {
+    let has_model = meta["gaussians"].as_u64().context("missing count")? > 0;
+    let reference = meta["result"]["reference_mode"] == "calibrated-pair-no-gaussians";
+    if reference {
+        compare::identity(path)?;
+    }
+    if has_model || reference {
         let t = rows(
             &path.join("timestamps.csv"),
             "frame,eye0_pts_us,eye1_pts_us,imu_center_us,curq_center_us,tarq_key_us",
@@ -229,7 +234,16 @@ pub fn load(path: &Path) -> Result<Scene> {
         }
         scene.poses = trajectory(&path.join("trajectories/optimized.tum"))?;
         scene.landmarks = points(&path.join("geometry/landmarks.ply"))?;
-        scene.gaussians = Some(fs::read(path.join("gaussian/scene.ply"))?);
+        if has_model {
+            let ply = fs::read(path.join("gaussian/scene.ply"))?;
+            if let Some(expected) = meta["result"].get("preview_sha256") {
+                ensure!(
+                    *expected == format!("{:x}", Sha256::digest(&ply)),
+                    "model preview digest mismatch"
+                );
+            }
+            scene.gaussians = Some(ply);
+        }
     }
     scene.frames = frames.into_values().collect();
     read_panorama(path, &mut scene)?;
@@ -383,3 +397,4 @@ pub mod replay;
 pub mod runner;
 pub mod runs;
 pub mod sensors;
+pub mod surface;

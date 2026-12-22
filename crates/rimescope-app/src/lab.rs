@@ -14,6 +14,10 @@ use std::{
 type Task = thread::JoinHandle<Result<PathBuf>>;
 struct Lab {
     tracks: String,
+    predict: bool,
+    first: u32,
+    keys: u32,
+    budget: u32,
     shelf: crate::shelf::Shelf,
     provider: Provider,
     gpu: bool,
@@ -59,14 +63,27 @@ fn select(ui: &mut egui::Ui, label: &str, s: &mut String, folder: bool) {
     });
 }
 fn replay(p: &Path) -> Result<()> {
-    std::process::Command::new(std::env::current_exe()?)
-        .arg(p)
-        .spawn()?;
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    if p.file_name().is_some_and(|n| n == "bundle")
+        && let Some(root) = p.parent()
+        && root.join("run.json").is_file()
+        && p.join("manifest.json").is_file()
+    {
+        // The viewer verifies the video against the selected local run directory.
+        cmd.arg("--media-root").arg(root);
+    }
+    cmd.arg(p).spawn()?;
     Ok(())
 }
 impl Lab {
     fn start(&mut self) {
         let [images, output, colmap, brush] = self.paths.clone().map(PathBuf::from);
+        let panorama = self.provider == Provider::Panorama;
+        let window = (!self.predict).then_some(rimescope_io::runner::panorama::Window {
+            first: self.first,
+            keys: self.keys,
+            steps: self.budget,
+        });
         let depth = self.provider == Provider::Depth;
         let stella = self.provider == Provider::Stella;
         let files = [
@@ -95,6 +112,17 @@ impl Lab {
         self.artifact = None;
         self.rx = Some(rx);
         self.worker = Some(thread::spawn(move || {
+            if panorama {
+                return rimescope_io::runner::panorama::run(
+                    [job.colmap, job.images, job.output],
+                    window,
+                    job.timeout,
+                    &stop,
+                    |s| {
+                        let _ = tx.try_send(s);
+                    },
+                );
+            }
             if depth {
                 return rimescope_io::runner::depth::run(
                     &files[0],
@@ -235,7 +263,22 @@ impl eframe::App for Lab {
             if self.provider == Provider::Brush{
                 ui.label("Brush trains a static 3D Gaussian scene from registered photos. Orbit the result to inspect appearance. For camera poses and sparse points, open sparse/0 from the same run.");
             }
-            if self.provider == Provider::Stella {
+            if self.provider == Provider::Panorama {
+                ui.horizontal(|ui|{
+                    ui.selectable_value(&mut self.predict,false,"Reconstruct from video");
+                    ui.selectable_value(&mut self.predict,true,"Predict from saved model");
+                });
+                if self.predict {
+                    select(ui,"Model folder",&mut self.paths[0],true);
+                } else {
+                    select(ui,"Recording",&mut self.paths[0],false);
+                    ui.horizontal(|ui|{
+                        ui.add(egui::DragValue::new(&mut self.first).prefix("First frame "));
+                        ui.add(egui::DragValue::new(&mut self.keys).range(2..=10000).prefix("Keys "));
+                        ui.add(egui::DragValue::new(&mut self.budget).range(1..=1000000).prefix("Steps "));
+                    });
+                }
+            } else if self.provider == Provider::Stella {
                 select(ui, "Single video", &mut self.paths[0], false)
             } else if self.provider==Provider::Depth {select(ui,"Depth request JSON",&mut self.paths[0],false)
             } else {
@@ -257,6 +300,12 @@ impl eframe::App for Lab {
                     self.paths[1] = dir.join(name).to_string_lossy().into_owned();
                 }
             });
+            if self.provider==Provider::Panorama {
+                select(ui,"Trusted provider executable",&mut self.paths[2],false);
+                ui.label("Local panorama-run-v1 provider · model-only output · no automatic holdout claim");
+                if ui.button("Run and open panorama").clicked(){self.start()}
+                return;
+            }
             if self.provider==Provider::Depth{
                 select(ui,"Depth executable",&mut self.paths[2],false);
                 if ui.button("Infer and inspect depth").clicked(){self.start()}
@@ -333,6 +382,37 @@ impl eframe::App for Lab {
                 }
             }
         }
+        if self.provider==Provider::Panorama && self.worker.is_none() {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Inspect saved run").clicked() && let Some(dir)=rfd::FileDialog::new().pick_folder() {
+                    let (tx,rx)=mpsc::sync_channel(2);
+                    self.rx=Some(rx);
+                    self.lines.clear();
+                    self.artifact=None;
+                    self.worker=Some(thread::spawn(move||{
+                        let info=rimescope_io::runner::panorama::inspect(&dir)?;
+                        let _=tx.send(serde_json::to_string_pretty(&info)?);
+                        Ok(dir.join("bundle"))
+                    }));
+                }
+                if let Some(root)=self.artifact.as_deref().and_then(Path::parent) {
+                    for (title,sub) in [("Training views","eye-packet"),("Held-out views","eye-held")] {
+                        let dir=root.join(sub);
+                        if dir.join("scores.json").is_file() && ui.button(title).clicked() && let Err(e)=replay(&dir){
+                            self.lines.push_back(e.to_string());
+                        }
+                    }
+                    for (title,sub) in [("Use final model","training"),("Use midpoint","training/midpoint")] {
+                        let dir=root.join(sub);
+                        if dir.is_dir() && ui.button(title).clicked() {
+                            self.predict=true;
+                            self.paths[0]=dir.display().to_string();
+                            self.paths[1].clear();
+                        }
+                    }
+                }
+            });
+        }
         if let Some(p) = &self.artifact
             && ui.button("Reopen").clicked()
             && let Err(e) = replay(p)
@@ -393,6 +473,10 @@ pub fn show(args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
     };
     let lab = Lab {
         tracks: String::new(),
+        predict: false,
+        first: 0,
+        keys: 32,
+        budget: 512,
         shelf: Default::default(),
         paths,
         provider,
